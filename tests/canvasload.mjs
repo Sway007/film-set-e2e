@@ -83,7 +83,8 @@ if (DIAG) {
   page.on('response', (r) => { if (r.request().resourceType() !== 'image' || diagLog.images.length > 80) return; const { host } = pathCut(r.url()); if (host === 'fe') return; diagLog.images.push(`${sec()}s ${host} ${r.status()}`); });
   page.on('requestfailed', (r) => { const { host, path: p } = pathCut(r.url()); if (diagLog.failed.length < 80) diagLog.failed.push(`${sec()}s ${r.method()} ${host} ${p} ${scrub(r.failure()?.errorText)}`); });
   const onConsole = (m) => { const tx = m.text(); if (/\[director\]/.test(tx)) { const k = /编排没载上/.test(tx) ? 'A' : /存着的脚本里有这一页认不出的物体编号/.test(tx) ? 'B' : /认不出/.test(tx) ? 'C' : 'D'; if (directorLines[k].length < 20) directorLines[k].push(`${sec()}s ${m.type()}${k === 'D' ? ' ' + scrub(tx).replace(/「[^」]*」/g, '「…」').slice(0, 40) : ''}`); }
-    if (!['error', 'warning'].includes(m.type()) || diagLog.console.length > 150) return; diagLog.console.push(`${sec()}s ${m.type()} ${scrub(m.text())}`); };
+    if (!['error', 'warning'].includes(m.type()) || diagLog.console.length > 150) return; // CineMap's own [tag] notes carry world content (object names, kit ids, script text): keep only the tag
+    const tag = /^\[([\w-]{1,24})\]/.exec(tx); diagLog.console.push(`${sec()}s ${m.type()} ${tag ? `[${tag[1]}] <text omitted>` : scrub(tx).replace(/「[^」]*」/g, '「…」').replace(/\bkit:\S+/g, 'kit:…').replace(/wss?:\/\/\S+/g, '<url>')}`); };
   page.on('console', onConsole);
   page.on('pageerror', (e) => { if (diagLog.pageErrors.length < 40) diagLog.pageErrors.push(`${sec()}s ${scrub(e?.message)}`); });
   ctx.on('page', (p) => p.on('console', onConsole));
