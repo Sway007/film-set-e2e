@@ -146,6 +146,9 @@ try {
         ct.firstOverview = { at: ms(), worldCards: ws.length, atCopy: ws.filter((x) => cloneIds.copy.has(x)).length, atSource: ws.filter((x) => cloneIds.src.has(x)).length }; } catch {} }
       ev(`res ${r.request().method()} ${k} ${r.status()}${extra}`); });
     page.on('framenavigated', (f) => { if (f !== page.mainFrame()) return; try { const u = new URL(f.url()); ev(`nav ${u.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\/view\/[^/]+/, '/view/<share>').slice(0, 40)}`); } catch {} });
+    const bffCookie = () => page.evaluate(() => { const m = document.cookie.match(/(?:^|;\s*)tapnow-bff-env=([^;]*)/); const v = m ? decodeURIComponent(m[1]) : null; return v == null ? 'none' : /^pr-\d+$/.test(v) ? v : 'other'; }).catch(() => '?');
+    ct.bffEnvAtShare = await bffCookie();
+    page.on('response', async (r) => { if (kindOfUrl(r.url()) !== 'copy' || r.status() < 400) return; try { const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch {} ct.copyRefusals = ct.copyRefusals || []; if (ct.copyRefusals.length < 4) ct.copyRefusals.push({ at: ms(), status: r.status(), json: !!j, keys: j && typeof j === 'object' ? Object.keys(j).slice(0, 6) : null, code: j ? String(j.code ?? j.error?.code ?? '').slice(0, 40) : null, msg: j ? scrub(String(j.message ?? j.msg ?? j.error?.message ?? '')).slice(0, 80) : scrub(t).slice(0, 60), via: r.headers()['x-vercel-cache'] ? 'vercel' : null, server: (r.headers()['server'] || '').slice(0, 20) }); } catch {} });
     ev('click Clone Project'); await btn.first().click();
     const got = await page.waitForURL(/\/(canvas|p)\/[0-9a-f-]{36}/, { timeout: 120000 }).then(() => true).catch(() => false);
     const m = page.url().match(/\/(?:canvas|p)\/([0-9a-f-]{36})/);
@@ -153,6 +156,7 @@ try {
     CANVAS = m[1];
     (await import('node:fs')).writeFileSync((await import('node:path')).join(OUT, 'cloned-canvas.txt'), CANVAS + '\n');
     result.clonedCanvas = CANVAS.slice(0, 8); log('cloned into canvas', CANVAS.slice(0, 8));
+    await sleep(1500); ct.bffEnvAfterClone = await bffCookie();
   }
   if (LOCKED) {
     // a browser that has the FE preview's share but not CineMap's: drop every cookie of the CineMap preview host (only that host), then the FE share
