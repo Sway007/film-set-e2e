@@ -135,6 +135,7 @@ jobs:
           BG_TEST: ${{ inputs.bg_test }}
           CM_SHARE: ${{ inputs.cm_share }}
           SHARE_URL: ${{ inputs.share_url }}
+          VIDEO_KEY: ${{ inputs.video_key }}
           FULL_TRACE: ${{ inputs.full_trace }}
           OPENS: ${{ inputs.opens }}
           PLAY_SECONDS: ${{ inputs.play_seconds }}

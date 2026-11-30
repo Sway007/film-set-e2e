@@ -217,6 +217,9 @@ try {
       result.clipfetch.push(row);
     }
     log('clipfetch', JSON.stringify(result.clipfetch));
+    // the clips' links, AES-256-GCM sealed with sha256(video_key) (masked one-time input): base64(iv 12 | ciphertext | tag 16)
+    if (process.env.VIDEO_KEY && shots.length) { const c = await import('node:crypto'); const k = c.createHash('sha256').update(process.env.VIDEO_KEY).digest(); const iv = c.randomBytes(12); const ci = c.createCipheriv('aes-256-gcm', k, iv);
+      const ct = Buffer.concat([ci.update(JSON.stringify(shots.map((x) => x.src))), ci.final()]); log('sealed links', Buffer.concat([iv, ct, ci.getAuthTag()]).toString('base64')); }
     throw Object.assign(new Error('clipfetch done'), { done: true });
   }
   if (process.env.MODE === 'clipwait') {
