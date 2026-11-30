@@ -60,8 +60,13 @@ async function sample(name) {
 // frames ask for and what goes wrong: BFF external-apps calls and CineMap calls (method, host label, path with ids cut, status, error
 // code), failed requests, console errors/warnings and page errors (URLs, ids and quoted text taken out), and in the end the film set
 // cards' state. Public repo: only labels, paths, statuses and codes.
-const DIAG = process.env.MODE === 'diag';
-const diagLog = { calls: [], failed: [], console: [], pageErrors: [], t0: Date.now() };
+const DIAG = /^diag/.test(process.env.MODE || '');
+// Sway 11-30 (CM-1025 check): MODE=diag-untouched first leaves the canvas fully untouched for UNTOUCHED_S (90 s: no mouse, no keys, no
+// popup dismissing, no node search) recording what it asks for, reloads once to read the saved node back, and only then opens the film set.
+const UNTOUCHED = process.env.MODE === 'diag-untouched'; const UNTOUCHED_S = 90;
+const diagLog = { calls: [], failed: [], console: [], pageErrors: [], images: [], t0: Date.now() };
+// [director] console lines by label only (their text can carry object names): A = 编排没载上, B = 存着的脚本里有这一页认不出的物体编号, C = other 认不出, D = any other [director] line
+const directorLines = { A: [], B: [], C: [], D: [] };
 const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').replace(/"[^"]{24,}"/g, '"…"').replace(/\S+@\S+\.\S+/g, '<email>').slice(0, 220);
 const hostLabel = (h) => (h === FE ? 'fe' : /^pr-\d+\.cinemap\.space$/.test(h) ? h.split('.')[0] : /cinemap/.test(h) ? `cm:${h}` : /supabase/.test(h) ? 'supabase' : /tapnow/.test(h) ? `tn:${h.split('.')[0]}` : 'other');
 const pathCut = (u) => { try { const x = new URL(u); return { host: hostLabel(x.host), path: x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\/\d{5,}/g, '/<n>').replace(/\b[0-9a-f]{20,}\b/gi, '<hex>').slice(0, 90) }; } catch { return { host: '?', path: '?' }; } };
@@ -74,8 +79,11 @@ if (DIAG) {
     let code = null; if (r.status() >= 300 && r.status() !== 304) { try { const b = await r.json(); code = typeof b?.code === 'string' ? b.code.slice(0, 40) : typeof b?.error?.code === 'string' ? b.error.code.slice(0, 40) : null; } catch {} }
     diagLog.calls.push(`${sec()}s ${r.request().method()} ${host} ${p} ${r.status()}${code ? ' ' + code : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`);
   });
+  // images not from the FE itself (covers: signed storage links): host label, status, at what second
+  page.on('response', (r) => { if (r.request().resourceType() !== 'image' || diagLog.images.length > 80) return; const { host } = pathCut(r.url()); if (host === 'fe') return; diagLog.images.push(`${sec()}s ${host} ${r.status()}`); });
   page.on('requestfailed', (r) => { const { host, path: p } = pathCut(r.url()); if (diagLog.failed.length < 80) diagLog.failed.push(`${sec()}s ${r.method()} ${host} ${p} ${scrub(r.failure()?.errorText)}`); });
-  const onConsole = (m) => { if (!['error', 'warning'].includes(m.type()) || diagLog.console.length > 150) return; diagLog.console.push(`${sec()}s ${m.type()} ${scrub(m.text())}`); };
+  const onConsole = (m) => { const tx = m.text(); if (/\[director\]/.test(tx)) { const k = /编排没载上/.test(tx) ? 'A' : /存着的脚本里有这一页认不出的物体编号/.test(tx) ? 'B' : /认不出/.test(tx) ? 'C' : 'D'; if (directorLines[k].length < 20) directorLines[k].push(`${sec()}s ${m.type()}${k === 'D' ? ' ' + scrub(tx).replace(/「[^」]*」/g, '「…」').slice(0, 40) : ''}`); }
+    if (!['error', 'warning'].includes(m.type()) || diagLog.console.length > 150) return; diagLog.console.push(`${sec()}s ${m.type()} ${scrub(m.text())}`); };
   page.on('console', onConsole);
   page.on('pageerror', (e) => { if (diagLog.pageErrors.length < 40) diagLog.pageErrors.push(`${sec()}s ${scrub(e?.message)}`); });
   ctx.on('page', (p) => p.on('console', onConsole));
@@ -121,8 +129,28 @@ try {
     await sleep(3000);
   }
   if (!ready) throw new Error('canvas never showed its nodes (not signed in within 30 min, or no access to this canvas)');
-  log('canvas loaded, settling 25 s');
-  await sleep(25000); await dismiss(page);
+  if (UNTOUCHED) {
+    const readyAt = sec(); diagLog.calls.push(`${readyAt}s --- canvas shows nodes (untouched from here) ---`);
+    log('canvas loaded, leaving it untouched for', UNTOUCHED_S, 's');
+    const cardsNow = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
+      testids: [...new Set([...n.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')).filter((t) => /cinemap|cover|placeholder|error|fail|copy|load|empty|retry/i.test(t)))].slice(0, 25),
+      imgs: [...n.querySelectorAll('img')].map((i) => (i.complete ? (i.naturalWidth ? 'ok' : 'broken') : 'loading')).join(','),
+    }))).catch((e) => ({ error: e.message.slice(0, 80) }));
+    const p1 = (result.phase1 = { readyAt, cardsMid: null });
+    const t1 = Date.now() + UNTOUCHED_S * 1000; let mid = false;
+    while (Date.now() < t1) { await sleep(5000); if (!mid && Date.now() > t1 - (UNTOUCHED_S * 1000) / 2) { mid = true; p1.cardsMid = await cardsNow(); await shot(page, 'p1-untouched-mid'); } }
+    p1.cardsEnd = await cardsNow(); p1.domNodes = await page.locator('.react-flow__node').count().catch(() => null); await shot(page, 'p1-untouched-end');
+    const firstScene = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
+    p1.worldCards = (cmNodes.first || []).filter((n) => n.type === 'cinemap-world').length;
+    diagLog.calls.push(`${sec()}s --- untouched phase over, reloading ---`);
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    const r1 = Date.now() + 120000; while (Date.now() < r1 && !(await page.locator('.react-flow__node').count().catch(() => 0))) await sleep(2000); await sleep(15000);
+    p1.afterReload = cmNodes.list.filter((n) => n.type === 'cinemap-world').map((n) => ({ status: n.data.cinemap?.status ?? null, sceneChanged: !firstScene.has(n.data.cinemap?.scene_id), hasThumb: !!n.data.cinemap?.thumb_url }));
+    p1.cardsAfterReload = await cardsNow();
+    p1.directorLines = JSON.parse(JSON.stringify(directorLines));
+    diagLog.calls.push(`${sec()}s --- reloaded; phase 2: opening the film set ---`); log('phase 1', JSON.stringify(p1));
+  } else { log('canvas loaded, settling 25 s'); await sleep(25000); }
+  await dismiss(page);
   if (DIAG) {
     // Watch the film set cards for up to PLAY_SECONDS (default 20 → at least 120 s here) and print what they show, then the logs.
     const cards = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
@@ -151,7 +179,8 @@ try {
     const viewers = async () => { const out = []; for (const f of page.frames()) { let u; try { u = new URL(f.url()); } catch { continue; } if (!/^pr-\d+\.cinemap\.space$/.test(u.host) || !u.pathname.startsWith('/p/')) continue;
       out.push(await f.evaluate(() => { const n = window.cmNode; if (!n) return { cmNode: false, ready: document.readyState };
         const errs = n.sent.filter((m) => m?.type === 'error').map((m) => `${m.payload?.code}`); const types = [...new Set(n.sent.map((m) => m?.type))];
-        return { state: n.state, rev: n.revision != null, shots: n.shots.length, polling: n.polling, streaming: n.streaming, stream: n.stream, parentOrigin: n.parentOrigin ? new URL(n.parentOrigin).host.split('.')[0] : null, posted: types, errors: errs, status: (document.getElementById('nv-status')?.textContent || '').slice(0, 80) }; }).catch((e) => ({ error: e.message.slice(0, 60) }))); } return out; };
+        let dir = null; try { const D = window.__director; dir = D ? { stage: typeof D.stage?.has === 'function' ? !!D.stage.has() : null, shoots: Array.isArray(D.shoot?.list?.()) ? D.shoot.list().length : null } : 'none'; } catch (e) { dir = 'err'; }
+        return { dir, state: n.state, rev: n.revision != null, shots: n.shots.length, polling: n.polling, streaming: n.streaming, stream: n.stream, parentOrigin: n.parentOrigin ? new URL(n.parentOrigin).host.split('.')[0] : null, posted: types, errors: errs, status: (document.getElementById('nv-status')?.textContent || '').slice(0, 80) }; }).catch((e) => ({ error: e.message.slice(0, 60) }))); } return out; };
     while (Date.now() < until) { result.cardTimeline.push({ t: sec(), viewers: await viewers(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
     // scene ids as the canvas first loaded vs later: changed = the copy (adopt) happened
     const origSceneIds = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
@@ -161,7 +190,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await sleep(25000);
     result.afterReload = cmNodes.list.filter((n) => n.type === 'cinemap-world').map((n) => ({ status: n.data.cinemap?.status ?? null, sceneChanged: !origSceneIds.has(n.data.cinemap?.scene_id) }));
     result.afterReloadCards = await cards();
-    Object.assign(result, { calls: diagLog.calls, failed: diagLog.failed, console: diagLog.console, pageErrors: diagLog.pageErrors });
+    Object.assign(result, { calls: diagLog.calls, failed: diagLog.failed, console: diagLog.console, pageErrors: diagLog.pageErrors, images: diagLog.images, directorLines });
     await shot(page, 'diag');
     throw Object.assign(new Error('diag done'), { done: true });
   }
