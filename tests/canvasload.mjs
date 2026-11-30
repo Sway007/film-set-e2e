@@ -6,7 +6,7 @@
 //   - video bytes fetched while sampling.
 // Then, as a check of cause, the same sample with every CineMap iframe hidden (display:none: Chromium stops drawing them).
 // Only numbers and short labels are printed (public repo); screenshots stay on the Mac.
-import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot } from './lib.mjs';
+import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNode } from './lib.mjs';
 
 let CANVAS = process.env.CANVAS_ID; const SHARE_URL = process.env.SHARE_URL || '';
 if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
@@ -15,7 +15,7 @@ const SECONDS = Math.max(6, Number(process.env.PLAY_SECONDS || 20));
 const { ctx, page } = await launch();
 // Every node stamped data.cinemap, as the canvas's overview answers carry them (latest answer wins).
 const cmNodes = { list: [] };
-page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); Object.values(o).forEach(walk); } }; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; } } catch {} });
+page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); if (o.id && o.type && o.position) all.push(o); Object.values(o).forEach(walk); } }; const all = []; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; cmNodes.all = all; } } catch {} });
 const kindOf = (u) => { try { const x = new URL(u); if (!/cinemap/.test(x.host)) return null; return x.searchParams.get('render') === 'clips' ? 'clipRender' : x.searchParams.get('embed') === 'node' ? 'nodeViewer' : 'other'; } catch { return null; } };
 const cmFrames = () => page.frames().filter((f) => f !== page.mainFrame() && kindOf(f.url()));
 
@@ -131,7 +131,15 @@ try {
       imgs: [...n.querySelectorAll('img')].map((i) => (i.complete ? (i.naturalWidth ? 'ok' : 'broken') : 'loading')).join(','),
     }))).catch((e) => ({ error: e.message.slice(0, 80) }));
     const until = Date.now() + Math.max(120, SECONDS) * 1000; result.cardTimeline = [];
-    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), cards: await cards() }); await sleep(20000); }
+    // Open the film set the way a person does: bring the card to the middle and double-click it (it may be drawn by the GPU, no DOM).
+    const world = cmNodes.list.find((n) => n.type === 'cinemap-world');
+    const at = world ? await centreNode(page, world, cmNodes.all || cmNodes.list).catch(() => null) : null;
+    result.opened = { centred: !!at, zoom: at?.zoom ?? null };
+    if (at) { await page.mouse.dblclick(at.x, at.y); log('double-clicked the film set at', sec(), 's'); }
+    const opened = () => page.evaluate(() => { const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]'); if (!d) return { dialog: false };
+      const words = [...d.querySelectorAll('*')].filter((e) => e.children.length === 0).map((e) => e.textContent.trim()).filter((t) => t && t.length < 140 && /404|not ?found|fail|error|couldn|can't|cannot|unable|belongs|copy|load|失败|无法|找不到|加载|复制|别人/i.test(t));
+      return { dialog: true, testids: [...new Set([...d.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')))].slice(0, 40), iframes: [...d.querySelectorAll('iframe')].map((f) => { try { const x = new URL(f.src); return `${x.host.split('.')[0]}${x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>')}`; } catch { return '?'; } }), words: [...new Set(words)].slice(0, 12) }; }).catch((e) => ({ error: e.message.slice(0, 80) }));
+    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), cards: await cards(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
     // scene ids as the canvas first loaded vs later: changed = the copy (adopt) happened
     const origSceneIds = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
     result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap || {}; let oh = null; try { oh = c.origin ? new URL(c.origin).host : null; } catch {}
