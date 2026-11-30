@@ -14,7 +14,8 @@ import { OUT, launch, dismiss, sleep, log, result, save } from './lib.mjs';
 
 const CM = process.env.CM_HOST || 'pr-11305.cinemap.space';
 const KEEP = path.join(os.homedir(), '.film-set-e2e', 'zfight-scene.txt'); // the chosen world, kept on this Mac only
-const MODE = process.env.MODE && process.env.MODE !== 'frame' ? process.env.MODE : 'probe';
+const MODE = process.env.MODE && process.env.MODE !== 'frame' ? process.env.MODE : 'node';
+const STUDIO = /studio/.test(MODE);
 const STEPS = Math.max(8, Math.min(60, Number(process.env.CYCLES) || 24));
 const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').slice(0, 240);
 
@@ -62,20 +63,23 @@ function install() {
       out.push({ m, t, dist, nx: _n.x, ny: _n.y, nz: _n.z, facing: Math.sign(det) });
     }
   }
-  Z.cast = (px, py, list, maxD = 200) => {
-    const rect = R.domElement.getBoundingClientRect();
-    cam.updateMatrixWorld(); _o.setFromMatrixPosition(cam.matrixWorld);
-    _d.set(((px - rect.left) / rect.width) * 2 - 1, -((py - rect.top) / rect.height) * 2 + 1, 0.5).unproject(cam).sub(_o).normalize();
-    const out = [];
+  Z.castRay = (o, d, list, maxD = 200) => {
+    _o.set(o[0], o[1], o[2]); _d.set(d[0], d[1], d[2]).normalize(); const out = [];
     for (const m of list) {
       if (m.isInstancedMesh) { const n = Math.min(m.count, 512); for (let k = 0; k < n; k++) { m.getMatrixAt(k, _mw); _mw.premultiply(m.matrixWorld); hitMesh(m, _mw, out, maxD); } }
       else hitMesh(m, m.matrixWorld, out, maxD);
     }
     out.sort((p, q) => p.dist - q.dist); return out;
   };
+  Z.cast = (px, py, list, maxD = 200) => {
+    const rect = R.domElement.getBoundingClientRect();
+    cam.updateMatrixWorld(); const o = new V3().setFromMatrixPosition(cam.matrixWorld);
+    const d = new V3(((px - rect.left) / rect.width) * 2 - 1, -((py - rect.top) / rect.height) * 2 + 1, 0.5).unproject(cam).sub(o).normalize();
+    return Z.castRay(o.toArray(), d.toArray(), list, maxD);
+  };
   /** what is under a pixel: the first visible surface and every surface (visible or not) within `band` metres behind it */
-  Z.stack = (px, py, list, band = 0.01) => {
-    const hs = Z.cast(px, py, list); const vis = hs.filter((h) => effVis(h.m)); if (!vis.length) return null;
+  Z.stack = (px, py, list, band = 0.01, ray = null) => {
+    const hs = ray ? Z.castRay(ray[0], ray[1], list, 5) : Z.cast(px, py, list); const vis = hs.filter((h) => effVis(h.m)); if (!vis.length) return null;
     const h0 = vis[0]; const near = hs.filter((h) => h !== h0 && h.dist - h0.dist < band && h.dist >= h0.dist - band);
     return { d: h0.dist, l0: Z.label(h0.m, h0.t), n0: [h0.nx, h0.ny, h0.nz], others: near.map((h) => ({ l: Z.label(h.m, h.t), gap: +(h.dist - h0.dist).toFixed(5), dot: +(h.nx * h0.nx + h.ny * h0.ny + h.nz * h0.nz).toFixed(3), same: h.m === h0.m, vis: effVis(h.m) })) };
   };
@@ -106,7 +110,51 @@ function install() {
     const U = new V3(ux, 0, uz).transformDirection(M);
     return { P: P.toArray(), T: T.toArray(), U: U.toArray(), win: B.win, wall: B.wall, len: +B.len.toFixed(2), kind: B.kind, aps: B.aps, allWins: B.allWins, floorY: +info.floorY.toFixed(3), cutH: info.cutH, h: info.h, t: info.t };
   };
+  const isGround = (m) => { const G = W.ground?.group ?? W.ground?.mesh; for (let a = m; a; a = a.parent) if (a === G) return true; return false; };
+  /** meshes whose world box meets the strip by the window wall (room-local: along 0..len, inward -0.25..0.7 m, floor -0.3..+1.4 m); terrain excluded (heightAt) */
+  Z.near = () => {
+    const B = Z.windowWall(); if (!B) return { list: [] }; const u = B.WG.userData, info = B.Rm.userData.indoorRoom, M = B.Rm.matrixWorld;
+    const a = u.a, b = u.b, L = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, ix = -u.normal[0], iz = -u.normal[1];
+    const loc = (al, inw, y) => new V3(a[0] + ux * al + ix * inw, info.floorY + y, a[1] + uz * al + iz * inw).applyMatrix4(M);
+    let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+    for (const al of [-0.2, L + 0.2]) for (const inw of [-0.25, 0.7]) for (const y of [-0.3, 1.4]) { const p = loc(al, inw, y).toArray(); mn = mn.map((v, k) => Math.min(v, p[k])); mx = mx.map((v, k) => Math.max(v, p[k])); }
+    const list = [], c = new V3();
+    for (const m of meshes()) {
+      if (isGround(m) || !effVis(m)) continue; const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox(); const bb = g.boundingBox; if (!bb) continue;
+      const Ms = m.isInstancedMesh ? null : m.matrixWorld; let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      if (!Ms) { if (!m.boundingBox) m.computeBoundingBox?.(); const wb = m.boundingBox?.clone?.().applyMatrix4(m.matrixWorld); if (!wb) continue; lo = wb.min.toArray(); hi = wb.max.toArray(); }
+      else for (const x of [bb.min.x, bb.max.x]) for (const y of [bb.min.y, bb.max.y]) for (const z of [bb.min.z, bb.max.z]) { c.set(x, y, z).applyMatrix4(Ms); lo = [Math.min(lo[0], c.x), Math.min(lo[1], c.y), Math.min(lo[2], c.z)]; hi = [Math.max(hi[0], c.x), Math.max(hi[1], c.y), Math.max(hi[2], c.z)]; }
+      if (hi[0] < mn[0] || lo[0] > mx[0] || hi[1] < mn[1] || lo[1] > mx[1] || hi[2] < mn[2] || lo[2] > mx[2]) continue;
+      list.push(m);
+    }
+    return { list, B, loc, L, ux, uz, ix, iz, info, M };
+  };
+  /** rays straight down onto the floor strip and straight at the wall face: every surface within 4 mm of the first one; terrain height vs the floor */
+  Z.strip = () => {
+    const N = Z.near(); if (!N.list.length) return null; const { list, loc, L, info, M } = N; const t0 = performance.now();
+    const down = new V3(0, -1, 0).transformDirection(M).toArray(), toWall = new V3(N.B.WG.userData.normal[0], 0, N.B.WG.userData.normal[1]).transformDirection(M).toArray();
+    const agg = { floor: new Map(), wall: new Map() }, top = { floor: new Map(), wall: new Map() };
+    const add = (Mp, k, d) => { const e = Mp.get(k) ?? { n: 0, gaps: [], dots: [], at: [] }; e.n++; if (d) { if (e.gaps.length < 5) e.gaps.push(d.gap); if (e.dots.length < 5) e.dots.push(d.dot); if (d.at && e.at.length < 5) e.at.push(d.at); } Mp.set(k, e); };
+    const probe = (which, o, d, at) => { const s = Z.stack(0, 0, list, 0.004, [o, d]); if (!s) return; add(top[which], s.l0); for (const x of s.others) if (Math.abs(x.dot) > 0.9) add(agg[which], `${s.l0}  ||  ${x.l}${x.same ? ' [same mesh]' : ''}${x.vis ? '' : ' [hidden]'}`, { ...x, at }); };
+    const n = 48;
+    for (let i = 0; i < n; i++) {
+      const al = 0.05 + (L - 0.1) * (i + 0.5) / n;
+      for (const inw of [0.005, 0.012, 0.02, 0.035, 0.06, 0.1, 0.2, 0.4]) probe('floor', loc(al, inw, 0.6).toArray(), down, `${(al / L).toFixed(2)}/${inw}`);
+      for (const y of [0.01, 0.03, 0.05, 0.08, 0.095, 0.11, 0.2, 0.4, 0.7, 0.85, 0.95]) probe('wall', loc(al, 0.5, y).toArray(), toWall, `${(al / L).toFixed(2)}/${y}`);
+    }
+    // terrain under the room: heightAt vs the floor's top (world), on the strip and on a grid over the room
+    const fy = new V3(0, info.floorY, 0).applyMatrix4(M).y; let tmin = 1e9, tmax = -1e9, close = 0, above = 0, cnt = 0;
+    const poly = info.poly; const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
+    for (let gx = 0; gx <= 30; gx++) for (let gz = 0; gz <= 30; gz++) {
+      const lx = Math.min(...xs) + (Math.max(...xs) - Math.min(...xs)) * gx / 30, lz = Math.min(...zs) + (Math.max(...zs) - Math.min(...zs)) * gz / 30;
+      const p = new V3(lx, 0, lz).applyMatrix4(M); let h = NaN; try { h = W.ground?.heightAt?.(p.x, p.z); } catch {} if (!Number.isFinite(h)) continue;
+      const dd = h - fy; cnt++; tmin = Math.min(tmin, dd); tmax = Math.max(tmax, dd); if (Math.abs(dd) < 0.003) close++; if (dd > 0.003) above++;
+    }
+    const out = (Mp) => [...Mp.entries()].sort((p, q) => q[1].n - p[1].n).slice(0, 12).map(([k, e]) => ({ k, n: e.n, gaps: e.gaps, dots: e.dots, at: e.at }));
+    return { meshes: list.length, ms: Math.round(performance.now() - t0), floorTopY: +fy.toFixed(4), floorPairs: out(agg.floor), floorTop: out(top.floor), wallPairs: out(agg.wall), wallTop: out(top.wall), terrain: { n: cnt, minBelowFloor: +tmin.toFixed(4), max: +tmax.toFixed(4), within3mm: close, above3mm: above }, underlay: (() => { let u = null; W.scene.traverse((m) => { if (m.name === 'director-look-underlay') u = { y: +m.position.y.toFixed(4), vis: effVis(m) }; }); return u; })() };
+  };
   Z.setCam = (P, T) => {
+    try { window.__nodeIdle?.wake?.('zf'); } catch {}
     const C = W.controls; if (C?.target) C.target.set(T[0], T[1], T[2]);
     cam.position.set(P[0], P[1], P[2]); cam.lookAt(T[0], T[1], T[2]);
     if (C?.update) { const dmp = C.enableDamping; C.enableDamping = false; C.update(); C.enableDamping = dmp; }
@@ -188,29 +236,22 @@ async function measure(F, pose, clip, { step = 0.004, name = '' } = {}) {
 }
 
 /** names the surfaces under the flipping pixels (and a grid): label sets within 1 cm of the first visible hit */
-async function surfaces(F, pose, clip, top) {
+async function surfaces(F, pose, top) {
   await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: pose.P, T: pose.T }); await sleep(600);
   return F.evaluate(({ pts, scale }) => {
-    const Z = window.__zf, list = Z.meshes(), rect = Z.canvasRect(), t0 = performance.now();
-    const agg = new Map(), first = new Map(), grid = new Map();
+    const Z = window.__zf, list = Z.near().list, rect = Z.canvasRect(), t0 = performance.now();
+    const agg = new Map(), first = new Map();
     const add = (M, k, d) => { const e = M.get(k) ?? { n: 0, gaps: [], dots: [] }; e.n++; if (d) { if (e.gaps.length < 6) e.gaps.push(d.gap); if (e.dots.length < 6) e.dots.push(d.dot); } M.set(k, e); };
     let none = 0;
     for (const p of pts) {
+      if (performance.now() - t0 > 60000) break;
       const s = Z.stack(rect.x + p.x * scale + scale / 2, rect.y + p.y * scale + scale / 2, list); if (!s) { none++; continue; }
       add(first, s.l0);
       const co = s.others.filter((o) => Math.abs(o.dot) > 0.9);
       if (!co.length) add(agg, `${s.l0}  ||  (alone)`); else for (const o of co) add(agg, `${s.l0}  ||  ${o.l}${o.same ? ' [same mesh]' : ''}${o.vis ? '' : ' [hidden]'}`, o);
-      if (performance.now() - t0 > 90000) break;
     }
-    // grid over the lower 60 % of the view: coplanar pairs anywhere (gap < 3 mm, normals parallel), visible ones only
-    for (let gy = 0; gy < 24; gy++) for (let gx = 0; gx < 40; gx++) {
-      if (performance.now() - t0 > 150000) break;
-      const x = rect.x + (gx + 0.5) * rect.width / 40, y = rect.y + rect.height * (0.4 + 0.6 * (gy + 0.5) / 24);
-      const s = Z.stack(x, y, list, 0.003); if (!s) continue;
-      for (const o of s.others) if (Math.abs(o.dot) > 0.9 && o.vis) add(grid, `${s.l0}  ||  ${o.l}${o.same ? ' [same mesh]' : ''}`, o);
-    }
-    const out = (M) => [...M.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 14).map(([k, e]) => ({ k, n: e.n, gaps: e.gaps, dots: e.dots }));
-    return { pts: pts.length, none, ms: Math.round(performance.now() - t0), meshes: list.length, under: out(agg), firstHit: out(first), gridCoplanar: out(grid) };
+    const out = (M) => [...M.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 12).map(([k, e]) => ({ k, n: e.n, gaps: e.gaps, dots: e.dots }));
+    return { pts: pts.length, none, ms: Math.round(performance.now() - t0), meshes: list.length, under: out(agg), firstHit: out(first) };
   }, { pts: top.map((t) => ({ x: t.x, y: t.y })), scale: SCALE });
 }
 
@@ -239,21 +280,22 @@ try {
 
   let F = null, pose = null;
   for (const [k, id] of found.ids.entries()) {
-    await page.goto(`https://${CM}/p/${id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+    await page.goto(`https://${CM}/p/${id}${STUDIO ? '' : '?embed=node&theme=dark&node_contract=1'}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     F = await editorFrame(90000); if (!F) { log('candidate', k, 'no editor'); continue; }
     await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
     await sleep(8000); await dismiss(page);
     result.inst = await F.evaluate(install); log('install', JSON.stringify(result.inst));
     pose = await F.evaluate(() => window.__zf.pose({ end: 0 }));
     log('candidate', k, 'window wall', JSON.stringify(pose && { allWins: pose.allWins, win: pose.win, wall: pose.wall, len: pose.len, kind: pose.kind, aps: pose.aps, floorY: pose.floorY, cutH: pose.cutH, h: pose.h, t: pose.t }));
-    if (pose && pose.win >= 1) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; break; }
+    if (pose && pose.win >= 1) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; result.lite = await F.evaluate(() => ({ nodeLite: !!window.__nodeLite, idle: !!window.__nodeIdle, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return 'err'; } })(), look: !!window.__director?.filmLook })).catch(() => null); log('page', JSON.stringify(result.lite)); break; }
     pose = null;
   }
   if (!pose) throw new Error('no classroom world with a window wall opened');
+  result.strip = await F.evaluate(() => window.__zf.strip()); log('strip', JSON.stringify(result.strip));
   const clip = await canvasClip(F);
   result.clip = { w: clip.width, h: clip.height };
 
-  const fixName = MODE.startsWith('fix:') ? MODE.slice(4) : null;
+  const fixName = /fix:([a-z0-9_-]+)/i.exec(MODE)?.[1] ?? null;
   const poses = [
     { tag: 'low-a', o: { end: 0, eye: 0.9, inw: 0.8 } },
     { tag: 'low-b', o: { end: 1, eye: 0.9, inw: 0.8 } },
@@ -267,7 +309,7 @@ try {
     const depthAt = await F.evaluate(() => window.__zf.depth());
     log(ps.tag, 'as is', JSON.stringify({ still: asIs.still, rate: asIs.moving.rate, changeRate: asIs.moving.changeRate, px1: asIs.moving.px1, px3: asIs.moving.px3, drift: asIs.drift, depth: depthAt }));
     log(ps.tag, 'as is map (per mille of pixel-steps, 16 x 10)', JSON.stringify(asIs.moving.map));
-    const surf = await surfaces(F, P, clip, asIs.moving.top);
+    const surf = await surfaces(F, P, asIs.moving.top);
     log(ps.tag, 'surfaces', JSON.stringify(surf));
     await F.evaluate(() => window.__zf.freezeShadows(true));
     const frozen = await measure(F, P, clip, {});

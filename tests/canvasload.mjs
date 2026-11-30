@@ -10,6 +10,8 @@ import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNo
 
 let CANVAS = process.env.CANVAS_ID; const SHARE_URL = process.env.SHARE_URL || '';
 if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
+const cloneIds = { src: new Set(), copy: new Set() };
+const LOCKED = process.env.MODE === 'locked';
 const SECONDS = Math.max(6, Number(process.env.PLAY_SECONDS || 20));
 
 const { ctx, page } = await launch();
@@ -91,10 +93,10 @@ if (DIAG) {
 }
 
 try {
-  if (process.env.CM_SHARE) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
+  if (process.env.CM_SHARE && !LOCKED) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
-  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch'].includes(process.env.MODE) && !CANVAS) {
+  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
@@ -106,7 +108,21 @@ try {
     const until = Date.now() + 30 * 60_000;
     while (Date.now() < until && !(await btn.count().catch(() => 0))) await sleep(3000);
     if (!(await btn.count().catch(() => 0))) throw new Error('no Clone Project button on the share page within 30 min');
-    await sleep(3000); await btn.first().click();
+    await sleep(3000);
+    // Sway 11-30 (#11722 check): when the clone's film set copy happens relative to the :clone call and the canvas opening (ms after the
+    // click), and whether the cloned canvas's first answer already points its film set cards at the copy. Ids stay in memory.
+    const ct = (result.cloneTrace = { events: [] }); const tc = Date.now(); const ms = () => Date.now() - tc;
+    const ev = (x) => { if (ct.events.length < 120) ct.events.push(`${ms()}ms ${x}`); };
+    const kindOfUrl = (u) => /:clone(\?|$)/.test(u) ? 'clone' : /\/cinemap\/worlds\/[^/?]+\/copy/.test(u) ? 'copy' : /\/nodes:batchActions/.test(u) ? 'nodesBatch' : /\/canvases?\/[^/]+\/nodes(\?|$)/.test(u) ? 'nodesList' : /\/nodes\/update|updateNodes|\/v2\/.*\/nodes/.test(u) ? 'nodesV2' : /\/cinemap\/worlds\/[^/?]+(\?|$)/.test(u) ? 'worldGet' : /\/canvases\/[^/]+\/overview/.test(u) ? 'overview' : null;
+    page.on('request', (r) => { const k = kindOfUrl(r.url()); if (!k) return; if (k === 'copy') { const m = r.url().match(/worlds\/([^/?]+)\/copy/); if (m) cloneIds.src.add(m[1]); } ev(`req ${r.method()} ${k}`); });
+    page.on('response', async (r) => { const k = kindOfUrl(r.url()); if (!k) return; let extra = '';
+      if (k === 'copy' && r.status() < 300) { try { const b = await r.json(); const w = b?.world?.scene_id ?? b?.data?.world?.scene_id; if (w) cloneIds.copy.add(w); const c = b?.copy ?? b?.data?.copy; if (c) extra = ` copied=${!!c.copied} existed=${!!c.existed}`; } catch {} }
+      if (k === 'worldGet' && r.status() === 404) ct.world404 = (ct.world404 || 0) + 1;
+      if (k === 'overview' && CANVAS && r.url().includes(CANVAS) && !ct.firstOverview) { try { const d = await r.json(); const ws = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.type === 'cinemap-world' && o.data?.cinemap) ws.push(o.data.cinemap.scene_id); Object.values(o).forEach(walk); } }; walk(d);
+        ct.firstOverview = { at: ms(), worldCards: ws.length, atCopy: ws.filter((x) => cloneIds.copy.has(x)).length, atSource: ws.filter((x) => cloneIds.src.has(x)).length }; } catch {} }
+      ev(`res ${r.request().method()} ${k} ${r.status()}${extra}`); });
+    page.on('framenavigated', (f) => { if (f !== page.mainFrame()) return; try { const u = new URL(f.url()); ev(`nav ${u.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\/view\/[^/]+/, '/view/<share>').slice(0, 40)}`); } catch {} });
+    ev('click Clone Project'); await btn.first().click();
     const got = await page.waitForURL(/\/(canvas|p)\/[0-9a-f-]{36}/, { timeout: 120000 }).then(() => true).catch(() => false);
     const m = page.url().match(/\/(?:canvas|p)\/([0-9a-f-]{36})/);
     if (!got || !m) throw new Error('clone did not open a new canvas');
