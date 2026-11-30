@@ -199,6 +199,9 @@ try {
     const onCanvas = (() => { try { const u = new URL(page.url()); return u.host === FE && u.pathname.includes(`/p/${CANVAS}`); } catch { return false; } })();
     const nodes = onCanvas ? await page.locator('.react-flow__node').count().catch(() => 0) : 0;
     if (nodes > 0) { ready = true; break; }
+    // MODE=reshootwait: the canvas untouched may open on a view with no node in it (the saved viewport): the overview answer and the flow
+    // wrapper are enough, nothing is moved
+    if (process.env.MODE === 'reshootwait' && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
     // MODE=locked only: the canvas is up but shows no node (a viewport left off the nodes): fit the view once (F)
     if (LOCKED && onCanvas && !result.fitted && Date.now() - (deadline - 3 * 60_000) > 40000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.fitted = true; await page.mouse.move(800, 500); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('pressed F (no nodes in view)', await page.locator('.react-flow__node').count().catch(() => -1)); }
     // signed in somewhere else on TapNow (home page): go back to the canvas, at most every 20 s
@@ -260,6 +263,8 @@ try {
     let tS = null; const s = () => (tS ? Math.round((Date.now() - tS) / 1000) : -1);
     const onCon = (m) => { const tx = m.text(); if (!/\[clip-render\]/.test(tx)) return; rw.clipRenderLines++; const q = /\bsend\s+([a-z_-]{1,16})\s+(-|\d{1,3})%\s+(\d+)s\b/.exec(tx); if (q && rw.sendSteps.length < 60) rw.sendSteps.push(`${s()}s send ${q[1]} ${q[2]}% ${q[3]}s`); };
     page.on('console', onCon);
+    // canvas sync frames that carry a video / shot card (times only, no content)
+    rw.wsCard = []; page.on('websocket', (ws) => { ws.on('framereceived', (f) => { if (!tS || rw.wsCard.length >= 30) return; const p = typeof f.payload === 'string' ? f.payload : ''; if (/"type"\s*:\s*"video"|shot_row|cinemap/.test(p)) rw.wsCard.push(`${s()}s ${p.length}B${/shot_row/.test(p) ? ' shot_row' : ''}${/"clip"/.test(p) ? ' clip' : ''}`); }); });
     page.on('response', (r) => { if (!tS) return; const u = r.url(); const { host, path: p } = pathCut(u);
       if (/agent-gateway/.test(u) && rw.gateway.length < 30 && r.request().method() !== 'GET') rw.gateway.push(`${s()}s ${r.status()} ${r.request().method()} ${p.replace(/^\/api\/agent-gateway(-stream)?\/v1/, '').slice(0, 60)}`);
       else if (host === 'fe' && /\/nodes|overview|clips/.test(p) && rw.nodeCalls.length < 40) rw.nodeCalls.push(`${s()}s ${r.status()} ${r.request().method()} ${p.replace(/^\/api\/[^/]+/, '').slice(0, 70)}`); });
