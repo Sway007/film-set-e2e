@@ -18,6 +18,9 @@ const { ctx, page } = await launch();
 // Every node stamped data.cinemap, as the canvas's overview answers carry them (latest answer wins).
 const cmNodes = { list: [] };
 page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); if (o.id && o.type && o.position) all.push(o); Object.values(o).forEach(walk); } }; const all = []; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; cmNodes.all = all; } } catch {} });
+// MODE=cardtimes: every node list / overview answer of the canvas, kept in memory (times and states are printed, nothing else)
+const rawNodes = new Map();
+if (process.env.MODE === 'cardtimes') page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/(nodes|overview)(\?|$)/.test(r.url()) || r.status() >= 300) return; try { const d = await r.json(); const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.id && o.type && (o.position || o.data)) { const prev = rawNodes.get(o.id) || {}; rawNodes.set(o.id, { ...prev, ...o, data: { ...(prev.data || {}), ...(o.data || {}) } }); } Object.values(o).forEach(walk); } }; walk(d); } catch {} });
 const kindOf = (u) => { try { const x = new URL(u); if (!/cinemap/.test(x.host)) return null; return x.searchParams.get('render') === 'clips' ? 'clipRender' : x.searchParams.get('embed') === 'node' ? 'nodeViewer' : 'other'; } catch { return null; } };
 const cmFrames = () => page.frames().filter((f) => f !== page.mainFrame() && kindOf(f.url()));
 
@@ -125,7 +128,7 @@ try {
   if (process.env.CM_SHARE && !LOCKED) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
-  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait'].includes(process.env.MODE) && !CANVAS) {
+  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait', 'cardtimes'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
@@ -204,7 +207,7 @@ try {
     if (nodes > 0) { ready = true; break; }
     // MODE=reshootwait: the canvas untouched may open on a view with no node in it (the saved viewport): the overview answer and the flow
     // wrapper are enough, nothing is moved
-    if (process.env.MODE === 'reshootwait' && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
+    if (['reshootwait', 'cardtimes'].includes(process.env.MODE) && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
     // MODE=locked only: the canvas is up but shows no node (a viewport left off the nodes): fit the view once (F)
     if (LOCKED && onCanvas && !result.fitted && Date.now() - (deadline - 3 * 60_000) > 40000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.fitted = true; await page.mouse.move(800, 500); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('pressed F (no nodes in view)', await page.locator('.react-flow__node').count().catch(() => -1)); }
     // signed in somewhere else on TapNow (home page): go back to the canvas, at most every 20 s
@@ -233,7 +236,7 @@ try {
     p1.directorLines = JSON.parse(JSON.stringify(directorLines));
     diagLog.calls.push(`${sec()}s --- reloaded; phase 2: opening the film set ---`); log('phase 1', JSON.stringify(p1));
   } else { log('canvas loaded, settling 25 s'); await sleep(25000); }
-  if (!['clipwait', 'clipfetch'].includes(process.env.MODE)) await dismiss(page);
+  if (!['clipwait', 'clipfetch', 'cardtimes'].includes(process.env.MODE)) await dismiss(page);
   if (LOCKED) {
     // Sway 11-30 (#11717 check): no CineMap cookie in this browser: the card and the opened view should say the preview is locked (no
     // vercel.com frame); then the CineMap share link in another tab, back to the canvas tab (no reload): the cover / view should load.
@@ -415,6 +418,17 @@ try {
         clip: clip ? { state: clip.state, code: clip.code ?? null, reason: clean(clip.reason), pct: clip.pct ?? null, attempts: clip.attempts ?? null } : null, error: clean(c.error ?? c.error_code ?? null) }; });
     log('cinemap nodes', JSON.stringify(result.cinemapNodes));
     throw Object.assign(new Error('clipwait done'), { done: true });
+  }
+  if (process.env.MODE === 'cardtimes') {
+    // Sway 11-30: when each video / shot card was written and last changed (server times, ISO), its clip state and times; no ids, no content
+    await sleep(20000);
+    const iso = (v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v) ? v.slice(0, 23) : typeof v === 'number' ? new Date(v > 1e12 ? v : v * 1000).toISOString().slice(0, 23) : null);
+    result.cardTimes = [...rawNodes.values()].filter((n) => /video/i.test(n.type) || n.data?.cinemap?.clip || n.data?.cinemap?.role === 'shot').map((n) => { const c = n.data?.cinemap || {}; const clip = c.clip || null;
+      return { type: n.type, created: iso(n.created_at ?? n.createdAt), updated: iso(n.updated_at ?? n.updatedAt), version: typeof n.version === 'number' || /^\d+$/.test(String(n.version)) ? Number(n.version) : null, hasSrc: !!n.data?.src, role: c.role ?? null, hasCinemap: !!n.data?.cinemap, status: c.status ?? null,
+        clip: clip ? { state: clip.state ?? null, at: iso(clip.at), pct: clip.pct ?? null, attempts: clip.attempts ?? null, code: clip.code ?? null, keys: Object.keys(clip).filter((k) => /^[\w-]{1,24}$/.test(k)).slice(0, 15) } : null,
+        cinemapTimes: Object.fromEntries(Object.entries(c).filter(([k, v]) => /(_at|At)$/.test(k) && iso(v)).map(([k, v]) => [k, iso(v)])) }; }).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+    result.nodesSeen = rawNodes.size; log('now', new Date().toISOString()); log('card times', JSON.stringify(result.cardTimes));
+    throw Object.assign(new Error('cardtimes done'), { done: true });
   }
   if (process.env.MODE === 'clipinfo') {
     // Sway 11-28: what the shot cards say about their clips (state, code, the runner's reason), the groups per job. Ids cut to 8, no names,
