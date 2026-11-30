@@ -176,7 +176,7 @@ try {
     page.on('console', (m) => { if (m.type() !== 'error' || result.waitErrors.length >= 15) return; const tx = m.text(); if (/Failed to load resource|Permissions policy|Document policy|ERR_/.test(tx)) return; result.waitErrors.push(`console ${scrub(tx).replace(/「[^」]*」/g, '「…」').slice(0, 160)}`); });
     const left = (await ctx.cookies()).filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain)).length;
     result.locked = { control: keep, cmCookiesDropped: keep ? 0 : cmc.length, cmCookiesLeft: left, feJwt: all.some((c) => c.domain.replace(/^\./, '') === FE && c.name === '_vercel_jwt') };
-    if (process.env.VERCEL_SHARE) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
+    if (process.env.VERCEL_SHARE && !result.locked.feJwt) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
     log('locked setup', JSON.stringify(result.locked));
   }
   // Sway 11-28: no sign-in by script. The window opens on the canvas; whoever is at the Mac signs in to Vercel and TapNow there
