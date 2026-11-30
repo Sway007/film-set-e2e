@@ -58,7 +58,7 @@ function instrument() {
   // per exported frame: the canvas handed to the encoder
   const g = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d', { willReadFrequently: true });
   const lookStats = () => { try { const s = window.__director?.filmLook?.stats?.(); if (!s) return null; const o = {}; for (const [k, v] of Object.entries(s)) { if (typeof v === 'number' && Number.isFinite(v)) o[k] = r1(v, 1000); else if (typeof v === 'boolean') o[k] = v; else if (typeof v === 'string' && v.length < 40) o[k] = v; } return o; } catch (e) { return { err: String(e?.message).slice(0, 60) }; } };
-  const ambStats = () => { try { const s = W.ambience?.stats?.()?.light; if (!s) return null; return { half: s.half_m, texel: s.texel_cm, upd: s.shadowUpdates, fit: s.fit, aimed: s.aimed, type: s.type, map: s.map }; } catch (e) { return { err: String(e?.message).slice(0, 60) }; } };
+  const ambStats = () => { try { const s = W.ambience?.stats?.()?.light; if (!s) return null; return { hour: s.hour, sunEl: s.sunEl, half: s.half_m, texel: s.texel_cm, upd: s.shadowUpdates, fit: s.fit, aimed: s.aimed, type: s.type, map: s.map }; } catch (e) { return { err: String(e?.message).slice(0, 60) }; } };
   X.sample = (canvas) => {
     const f = { i: X.frames.length };
     try { g.drawImage(canvas, 0, 0, 64, 36); const d = g.getImageData(0, 0, 64, 36).data; const grid = new Array(144).fill(0); for (let y = 0; y < 36; y++) for (let x = 0; x < 64; x++) { const k = (y * 64 + x) * 4, l = 0.2126 * d[k] + 0.7152 * d[k + 1] + 0.0722 * d[k + 2]; grid[((y / 4) | 0) * 16 + ((x / 4) | 0)] += l / 16; } f.grid = grid.map((v) => r1(v)); } catch (e) { f.gridErr = String(e?.message).slice(0, 60); }
@@ -183,10 +183,21 @@ try {
   if (L.status !== 200 || !L.rows.length) throw new Error(`no CineMap world list (status ${L.status})`);
 
   // Candidates: the world kept from an earlier run first, then the newest worlds.
-  if (process.env.MODE === 'scan') {
-    // Every listed world, every director shoot (up to 4): a 2 s export as is, the strongest period-3 cell of the 16 x 9 grid.
+  if (process.env.MODE === 'scan' || process.env.MODE === 'find') {
+    // scan: every listed world; find: every world of the account (up to 500) whose saved file has a director shoot ("shoots" with an entry), read
+    // from the scenes API first, then only those opened. Every director shoot (up to 4): a 2 s export as is, the strongest period-3 cell of the 16 x 9 grid.
     result.scan = [];
-    for (const [k, row] of L.rows.entries()) {
+    let rows = L.rows;
+    if (process.env.MODE === 'find') {
+      const f = await page.evaluate(async () => {
+        const r = await fetch('/api/scenes?limit=500', { credentials: 'include' }); const j = await r.json(); const all = j?.data ?? []; const hits = [];
+        for (let i = 0; i < all.length; i += 6) await Promise.all(all.slice(i, i + 6).map(async (x, d) => { try { const t = await (await fetch(`/api/scenes?id=${x.id}`, { credentials: 'include' })).text(); const shoots = /"shoots"\s*:\s*\{\s*"[^"]+"\s*:/.test(t) || /"shoots"\s*:\s*\[\s*\{/.test(t); if (shoots) hits.push({ i: i + d, id: x.id, windows: (t.match(/"type"\s*:\s*"window"/g) || []).length, rooms: (t.match(/"apertures"/g) || []).length, kb: Math.round(t.length / 1024) }); } catch {} }));
+        hits.sort((a, b) => a.i - b.i); return { total: all.length, hits };
+      });
+      result.find = { total: f.total, hits: f.hits.map(({ id, ...h }) => h) }; log('find', JSON.stringify(result.find));
+      rows = f.hits.sort((a, b) => b.windows - a.windows).map((h) => ({ id: h.id, k: h.i }));
+    }
+    for (const [k0, row] of rows.entries()) { const k = row.k ?? k0;
       await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
       const Fs = await editorFrame(60000); if (!Fs) { result.scan.push({ k, editor: false }); continue; }
       let fl = [];
@@ -200,7 +211,7 @@ try {
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
-        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, frames: frames.length, interior: frames[0]?.interior ?? null, ...(best ?? {}) };
+        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
         result.scan.push(e); log('scan', JSON.stringify(e));
         if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
       }
