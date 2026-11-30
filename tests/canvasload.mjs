@@ -182,7 +182,13 @@ try {
         const errs = n.sent.filter((m) => m?.type === 'error').map((m) => `${m.payload?.code}`); const types = [...new Set(n.sent.map((m) => m?.type))];
         let dir = null; try { const D = window.__director; dir = D ? { stage: typeof D.stage?.has === 'function' ? !!D.stage.has() : null, shoots: Array.isArray(D.shoot?.list?.()) ? D.shoot.list().length : null } : 'none'; } catch (e) { dir = 'err'; }
         return { dir, state: n.state, rev: n.revision != null, shots: n.shots.length, polling: n.polling, streaming: n.streaming, stream: n.stream, parentOrigin: n.parentOrigin ? new URL(n.parentOrigin).host.split('.')[0] : null, posted: types, errors: errs, status: (document.getElementById('nv-status')?.textContent || '').slice(0, 80) }; }).catch((e) => ({ error: e.message.slice(0, 60) }))); } return out; };
-    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), viewers: await viewers(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
+    // the director lives in the editor iframe inside the viewer: films (shoot list) it can play / export, numbers only
+    const editors = async () => { const out = []; for (const f of page.frames()) { let u; try { u = new URL(f.url()); } catch { continue; } if (!/^pr-\d+\.cinemap\.space$/.test(u.host) || !/\/editor\.html$/.test(u.pathname)) continue;
+      out.push(await f.evaluate(() => { const D = window.__director; if (!D) return { director: false, workshop: !!window.__workshop };
+        let films = null; try { films = (D.films?.() ?? null)?.map((x) => ({ T: +(+x.T || 0).toFixed(1), cuts: x.cuts?.length ?? 0, cur: !!x.current })) ?? null; } catch (e) { films = 'err'; }
+        let shoots = null; try { shoots = Array.isArray(D.shoot?.list?.()) ? D.shoot.list().length : null; } catch { shoots = 'err'; }
+        return { director: true, mode: typeof D.mode === 'string' ? D.mode.slice(0, 20) : typeof D.mode, films, shoots, stage: typeof D.stage?.has === 'function' ? !!D.stage.has() : null, kinds: window.__workshop?.KINDS ? Object.keys(window.__workshop.KINDS).length : null }; }).catch((e) => ({ error: String(e?.message).slice(0, 60) }))); } return out; };
+    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), viewers: await viewers(), editors: await editors(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
     // scene ids as the canvas first loaded vs later: changed = the copy (adopt) happened
     const origSceneIds = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
     result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap || {}; let oh = null; try { oh = c.origin ? new URL(c.origin).host : null; } catch {}
