@@ -20,8 +20,11 @@ const ONLY = (process.env.MODE && !['frame', 'scan', 'find'].includes(process.en
 const KEEP = path.join(os.homedir(), '.film-set-e2e', 'export-flicker-scene.txt'); // the chosen world, kept on this Mac only
 const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').slice(0, 240);
 
+const scrubMsg = (s) => scrub(String(s ?? '').replace(/「[^」]*」/g, '「…」').replace(/"[^"]*"|'[^']*'|“[^”]*”/g, '<q>').replace(/\b(kit|kind):\S+/gi, '$1:<id>').replace(/\b[a-z]{2,6}\d?_\d{3,}\b/gi, '<kit>').replace(/wss?:\/\/\S+/g, '<ws>')).slice(0, 160);
 const { ctx, page } = await launch();
 const consoleErr = []; page.on('pageerror', (e) => { if (consoleErr.length < 20) consoleErr.push(scrub(e?.message)); });
+const dirLines = []; // [director] console lines: the bracket tag and the scrubbed text (no names / kit ids / ws URLs)
+page.on('console', (m) => { const tx = m.text(); const tag = /^\s*\[(director|look|export|stage|lab)\]/.exec(tx)?.[1]; if (!tag || dirLines.length >= 60) return; const k = /编排没载上/.test(tx) ? 'A' : /存着的脚本里有这一页认不出的物体编号/.test(tx) ? 'B' : /没有这个构件/.test(tx) ? 'NOKIT' : '-'; dirLines.push(`${m.type()} [${tag}] ${k} ${scrubMsg(tx.replace(/^\s*\[[^\]]*\]\s*/, '')).slice(0, 50)}`); });
 
 /** In-page instrumentation (the editor frame). Installed once; X.on switches the per-frame sampling on. */
 function instrument() {
@@ -156,10 +159,10 @@ function summarise(frames, cells) {
   const keys = Object.keys(flatStats(frames[0]));
   const cyc = {}, consts = {};
   for (const k of keys) {
-    const vals = frames.map((f) => flatStats(f)[k]);
+    const vals = frames.map((f) => flatStats(f)[k] ?? null);
     const uniq = [...new Set(vals.map((v) => JSON.stringify(v)))];
     if (uniq.length === 1) { if (!/Sig|sc$|mainCam|tgt/.test(k)) consts[k] = vals[0]; continue; }
-    const c = cycles(frames, (f) => flatStats(f)[k]);
+    const c = cycles(frames, (f) => flatStats(f)[k] ?? null);
     const ph = [[], [], []]; vals.forEach((v, i) => { if (i >= 3) ph[i % 3].push(v); });
     const byPhase = ph.map((a) => { const u = [...new Set(a.map((v) => JSON.stringify(v)))]; return u.length <= 2 ? u.map((s) => (/Sig|^sc$|mainCam|tgt/.test(k) ? `#${uniq.indexOf(s)}` : JSON.parse(s))) : `${u.length} values`; });
     const num = vals.every((v) => typeof v === 'number');
@@ -232,11 +235,11 @@ try {
       await sleep(4000);
       const inst = await Fs.evaluate(instrument).catch((e) => String(e?.message).slice(0, 60));
       for (const [j, x] of fl.slice(0, 4).entries()) {
-        const r = await Fs.evaluate(async ({ x, t1 }) => { const X = window.__xf; X.frames = []; X.on = true; X.reset(); try { await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1 }); return { ok: true }; } catch (e) { return { ok: false, code: e?.code ?? 'err' }; } finally { X.on = false; } }, { x, t1: Math.min(x.T, 2) }).catch(() => ({ ok: false, code: 'eval' }));
+        const r = await Fs.evaluate(async ({ x, t1 }) => { const X = window.__xf; X.frames = []; X.on = true; X.reset(); try { await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1 }); return { ok: true }; } catch (e) { return { ok: false, code: e?.code ?? 'err', msg: String(e?.message ?? '').slice(0, 300) }; } finally { X.on = false; } }, { x, t1: Math.min(x.T, 2) }).catch(() => ({ ok: false, code: 'eval' }));
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
-        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
+        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, msg: r.msg ? scrubMsg(r.msg).slice(0, 100) : undefined, dir: dirLines.splice(0).slice(-8), frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
         result.scan.push(e); log('scan', JSON.stringify(e));
         if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
         if (process.env.MODE === 'find' && r.ok && frames.length > 12 && (!pick || (best?.cells3 ?? 0) > (pick.cells3 ?? 0))) pick = { id: row.id, k, j, x, cells3: best?.cells3 ?? 0, windows: row.windows ?? null };
@@ -324,4 +327,4 @@ try {
   result.errs = await F.evaluate(() => window.__xf.errs).catch(() => null);
   await shot(page, 'end');
 } catch (e) { if (e?.done) log('done'); else { result.error = scrub(e?.message || e); log('ERROR', result.error); await shot(page, 'error'); } }
-finally { result.pageErrors = consoleErr; save(); await ctx.close(); }
+finally { result.pageErrors = consoleErr; result.dirLines = dirLines.slice(-20); save(); await ctx.close(); }
