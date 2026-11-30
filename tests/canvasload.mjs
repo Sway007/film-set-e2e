@@ -8,7 +8,8 @@
 // Only numbers and short labels are printed (public repo); screenshots stay on the Mac.
 import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNode, focusBySearch } from './lib.mjs';
 
-let CANVAS = process.env.CANVAS_ID; const CLONE_PREFIX = /^[0-9a-f]{8}$/.test(CANVAS || '') ? CANVAS : ''; if (CLONE_PREFIX) CANVAS = ''; // 8 hex: reuse that earlier clone of this Mac const SHARE_URL = process.env.SHARE_URL || '';
+let CANVAS = process.env.CANVAS_ID; const CLONE_PREFIX = /^[0-9a-f]{8}$/.test(CANVAS || '') ? CANVAS : ''; if (CLONE_PREFIX) CANVAS = ''; // 8 hex: reuse that earlier clone of this Mac
+const SHARE_URL = process.env.SHARE_URL || '';
 if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
 const cloneIds = { src: new Set(), copy: new Set() };
 const LOCKED = process.env.MODE === 'locked';
