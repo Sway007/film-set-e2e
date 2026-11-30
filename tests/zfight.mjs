@@ -79,7 +79,7 @@ function install() {
   };
   /** what is under a pixel: the first visible surface and every surface (visible or not) within `band` metres behind it */
   Z.stack = (px, py, list, band = 0.01, ray = null) => {
-    const hs = ray ? Z.castRay(ray[0], ray[1], list, 5) : Z.cast(px, py, list); const vis = hs.filter((h) => effVis(h.m)); if (!vis.length) return null;
+    const hs = ray ? Z.castRay(ray[0], ray[1], list, 5) : Z.cast(px, py, list); const seen = (m) => { const mt = [].concat(m.material)[0]; return effVis(m) && !(mt?.transparent && !(mt.opacity > 0.01)); }; const vis = hs.filter((h) => seen(h.m)); if (!vis.length) return null;
     const h0 = vis[0]; const near = hs.filter((h) => h !== h0 && h.dist - h0.dist < band && h.dist >= h0.dist - band);
     return { d: h0.dist, l0: Z.label(h0.m, h0.t), n0: [h0.nx, h0.ny, h0.nz], others: near.map((h) => ({ l: Z.label(h.m, h.t), gap: +(h.dist - h0.dist).toFixed(5), dot: +(h.nx * h0.nx + h.ny * h0.ny + h.nz * h0.nz).toFixed(3), same: h.m === h0.m, vis: effVis(h.m) })) };
   };
@@ -200,6 +200,14 @@ function install() {
 function installFixes() {
   const W = window.__workshop, Z = window.__zf; const F = (window.__zfFix = {});
   F.edgeoff = (on) => { const e = Z.edgeMesh(); if (!e) return 'noedge'; if (on) { F._v = e.visible; e.visible = false; return 'hidden'; } e.visible = F._v ?? true; return 'restored'; };
+  // the window's inner sill board (part 'sill:in') 3 mm up: its top sits exactly on the top of the opening's bottom lining board (both s + LT)
+  F.sillup = (on) => {
+    const dy = on ? 0.003 : -0.003; let tris = 0, meshes = 0;
+    W.scene.traverse((m) => { const P = m.geometry?.userData?.parts; if (!m.isMesh || !P) return; const pos = m.geometry.attributes.position; let hit = false;
+      for (let q = 0; q * 2 < P.ranges.length; q++) { if (P.names[q] !== 'sill:in') continue; const a = P.ranges[q * 2], c = P.ranges[q * 2 + 1]; for (let v = 3 * a; v < 3 * (a + c); v++) pos.setY(v, pos.getY(v) + dy); tris += c; hit = true; }
+      if (hit) { pos.needsUpdate = true; m.geometry.computeBoundingSphere(); m.geometry.computeBoundingBox(); meshes++; } });
+    return `${on ? 'up' : 'down'} ${meshes} meshes ${tris} tris`;
+  };
   F.edgelow = (on) => { const e = Z.edgeMesh(); if (!e) return 'noedge'; if (on) { F._y = e.position.y; e.position.y = -0.5; return 'y-0.5'; } e.position.y = F._y ?? 0.15; return 'restored'; };
   return Object.keys(F);
 }
