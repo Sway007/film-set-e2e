@@ -357,8 +357,7 @@ try {
   if (!chosen) throw new Error('no world with a director shoot that exports among the newest worlds');
   fs.writeFileSync(KEEP, chosen + '\n');
   }
-  const t0 = 0, t1 = Math.min(film.T, SPAN);
-  result.shot = { T: +film.T.toFixed(2), t0, t1, cuts: film.cuts, filmsInWorld: films.length };
+  result.shot = { T: +film.T.toFixed(2), t0: 0, t1: Math.min(film.T, SPAN), cuts: film.cuts, filmsInWorld: films.length };
   await sleep(3000); await dismiss(page);
   result.inst = await F.evaluate(instrument); log('instrument', JSON.stringify(result.inst));
   result.env = await F.evaluate(() => ({ dpr: devicePixelRatio, w: innerWidth, h: innerHeight, renderer: window.__workshop.renderer.isWebGPURenderer ? 'webgpu' : 'webgl', director: window.__director.mode, split: window.__director.split }));
@@ -366,7 +365,10 @@ try {
   await shot(page, 'editor');
 
   const runs = {}; let cells = null;
-  for (const v of ONLY) {
+  for (const vv of ONLY) {
+    // 'a@6-12' = variant a over shot seconds 6..12 (default: 0..SPAN)
+    const [v, rg] = vv.split('@'); const [ra, rb] = (rg ?? '').split('-').map(Number);
+    const t0 = Number.isFinite(ra) ? Math.max(0, Math.min(film.T, ra)) : 0, t1 = Number.isFinite(rb) ? Math.max(t0 + 0.5, Math.min(film.T, rb)) : Math.min(film.T, SPAN);
     const sw = await F.evaluate((v) => window.__xf.setVariant(v), v);
     const r = await F.evaluate(async ({ film, t0, t1 }) => {
       const X = window.__xf; X.frames = []; X.ev = null; X.on = true; X.reset();
@@ -379,7 +381,7 @@ try {
     }, { film, t0, t1 });
     const frames = await F.evaluate(() => window.__xf.frames);
     await F.evaluate(() => window.__xf.setVariant('a'));
-    fs.writeFileSync(path.join(OUT, `frames-${v}.json`), JSON.stringify(frames));
+    fs.writeFileSync(path.join(OUT, `frames-${vv.replace(/[^a-z0-9-]/gi, '_')}.json`), JSON.stringify(frames));
     if (!cells && frames.length > 12) {
       // the region that flickers: the cells with the strongest period-3 in the first variant (at least 6 levels of amplitude), else the lower half
       const scored = [...Array(144).keys()].map((k) => ({ k, ...period3(frames.map((f) => f.grid?.[k] ?? 0)) })).sort((a, b) => b.amp - a.amp);
@@ -387,11 +389,11 @@ try {
       result.region = { strongCells: cells.length, top: scored.slice(0, 8).map((s) => ({ cell: s.k, amp: s.amp, ratio: s.ratio })) };
       if (cells.length < 4) cells = [...Array(72).keys()].map((k) => k + 72);
     }
-    runs[v] = { switch: sw, export: { ...r, err: r.err ? scrub(r.err) : undefined }, ...summarise(frames, cells ?? [...Array(72).keys()].map((k) => k + 72)) };
-    log('variant', v, JSON.stringify({ export: runs[v].export, whole: runs[v].whole, region: runs[v].region, ev_rafs: runs[v].ev_rafs, ev_smExport: runs[v].ev_smExport, ev_smMain: runs[v].ev_smMain }));
-    log('variant', v, 'cyc3', (JSON.stringify(runs[v].cyc3) ?? 'none').slice(0, 9000));
-    log('variant', v, 'stats', (JSON.stringify(runs[v].stats) ?? 'none').slice(0, 3000));
-    log('variant', v, 'first12', JSON.stringify(runs[v].first12));
+    runs[vv] = { switch: sw, range: [t0, t1], export: { ...r, err: r.err ? scrub(r.err) : undefined }, ...summarise(frames, cells ?? [...Array(72).keys()].map((k) => k + 72)) };
+    log('variant', vv, JSON.stringify({ range: [t0, t1], export: runs[vv].export, whole: runs[vv].whole, region: runs[vv].region, ev_rafs: runs[vv].ev_rafs, ev_smExport: runs[vv].ev_smExport, ev_smMain: runs[vv].ev_smMain }));
+    log('variant', vv, 'cyc3', (JSON.stringify(Object.fromEntries(Object.entries(runs[vv].cyc3 ?? {}).filter(([k]) => !/^rm\.|^ev\.smMain/.test(k)))) ?? 'none').slice(0, 9000));
+    log('variant', vv, 'stats', (JSON.stringify(runs[vv].stats) ?? 'none').slice(0, 3000));
+    log('variant', vv, 'first12', JSON.stringify(runs[vv].first12));
     await sleep(3000);
   }
   // per-cell period-3 amplitude in each variant over the chosen region
