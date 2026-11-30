@@ -72,7 +72,15 @@ async function viewerFrame() {
   const h = await page.$('iframe[data-testid="cinemap-world-build-viewer-frame"]').catch(() => null);
   return h ? h.contentFrame().catch(() => null) : null;
 }
-const readDoc = (f) => f.evaluate(() => { const c = window.__fb || {}; return { rafFrames: c.rafFrames, draws: c.draws, drawFrames: c.drawFrames, submits: c.submits, pause: c.pause, resume: c.resume, long: c.long, longMs: Math.round(c.longMs || 0), origin: Math.round(performance.timeOrigin), heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null }; }).catch(() => null);
+const readOne = (f) => f.evaluate(() => { const c = window.__fb || {}; return { rafFrames: c.rafFrames || 0, draws: c.draws || 0, drawFrames: c.drawFrames || 0, submits: c.submits || 0, pause: c.pause || 0, resume: c.resume || 0, long: c.long || 0, longMs: Math.round(c.longMs || 0), origin: Math.round(performance.timeOrigin), heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : 0 }; }).catch(() => null);
+// The viewer's document and the frames inside it (CineMap's editor.html draws in a nested frame): counters summed, the
+// outer document's timeOrigin plus each nested one's as the identity (any reload changes it).
+async function readDoc(f) {
+  const all = [f]; for (let i = 0; i < all.length && i < 10; i++) all.push(...all[i].childFrames());
+  const rs = (await Promise.all(all.map(readOne))).filter(Boolean); if (!rs.length) return null;
+  const sum = (k) => rs.reduce((a, r) => a + r[k], 0);
+  return { rafFrames: sum('rafFrames'), draws: sum('draws'), drawFrames: Math.max(...rs.map((r) => r.drawFrames)), submits: sum('submits'), pause: rs[0].pause, resume: rs[0].resume, long: sum('long'), longMs: sum('longMs'), heapMB: sum('heapMB'), docs: rs.length, origin: rs.map((r) => r.origin).join('/') };
+}
 
 // ---- Chrome processes on the Mac (ps): CPU time deltas and RSS of this Chrome's GPU process and renderers ------------------
 const cpuSecs = (s) => s.split(':').reverse().reduce((a, v, i) => a + Number(v.replace(/-.*/, '')) * [1, 60, 3600][i], 0);
@@ -155,7 +163,7 @@ async function phase(name, { seconds = 20, cast = false, during = null } = {}) {
   const pg = s ? await pageStop(s).catch(() => null) : null; const p1 = procs();
   const vf1 = await viewerFrame(); const v1 = vf1 ? await readDoc(vf1) : null; const vs1 = await viewerState();
   const out = { seconds: +secs.toFixed(1), page: pg, procs: procDelta(p0, p1), census: c0, buildCardPx: card && `${Math.round(card.w)}x${Math.round(card.h)}` };
-  if (v0 && v1 && v0.origin === v1.origin) out.viewer = { rafFps: +((v1.rafFrames - v0.rafFrames) / secs).toFixed(1), drawnFps: +((v1.drawFrames - v0.drawFrames) / secs).toFixed(1), drawsPerS: Math.round((v1.draws - v0.draws) / secs), pauseMsgs: v1.pause - v0.pause, resumeMsgs: v1.resume - v0.resume, longTasks: v1.long - v0.long, longMs: v1.longMs - v0.longMs, heapMB: v1.heapMB };
+  if (v0 && v1 && v0.origin === v1.origin) out.viewer = { docs: v1.docs, rafFps: +((v1.rafFrames - v0.rafFrames) / secs).toFixed(1), drawnFps: +((v1.drawFrames - v0.drawFrames) / secs).toFixed(1), drawsPerS: Math.round((v1.draws - v0.draws) / secs), pauseMsgs: v1.pause - v0.pause, resumeMsgs: v1.resume - v0.resume, longTasks: v1.long - v0.long, longMs: v1.longMs - v0.longMs, heapMB: v1.heapMB };
   else out.viewer = { present: [!!v0, !!v1], sameDocument: v0 && v1 ? v0.origin === v1.origin : null };
   out.viewerElement = { before: vs0.frames, after: vs1.frames, standIns: vs1.standIns, shown: vs1.shown };
   if (cs) out.cast = await castStop(cs, card && { x: card.x - 8, y: card.y - 8, w: card.w + 16, h: card.h + 16 });
@@ -163,6 +171,7 @@ async function phase(name, { seconds = 20, cast = false, during = null } = {}) {
   return out;
 }
 
+const stopCount = () => page.getByRole('button', { name: /^Stop$/ }).count().catch(() => -1);
 const pane = () => page.evaluate(() => { const r = document.querySelector('.react-flow')?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
 async function fit() { const p = await pane(); if (!p) return; await page.mouse.move(p.x + 200, p.y + 150); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('fit zoom', await page.evaluate(() => { const v = document.querySelector('.react-flow__viewport'); return v ? +new DOMMatrix(getComputedStyle(v).transform).a.toFixed(3) : null; }).catch(() => null)); }
 
@@ -201,7 +210,7 @@ try {
 
   // World job states as the canvas polls them (status / stage / code only).
   const states = []; let last = '';
-  page.on('response', async (r) => { if (!/cinemap-worlds?\//.test(r.url()) || r.request().method() !== 'GET') return; try { const d = await r.json(); const w = d?.data ?? d; const s = [w?.status, w?.progress?.stage ?? w?.stage, w?.failure_code ?? w?.error_code].filter(Boolean).join('/'); if (s && s !== last && states.length < 60) { last = s; states.push(`${at()}s ${s}`); } } catch {} });
+  page.on('response', async (r) => { if (!/external-apps\/cinemap\/(jobs|worlds)\/[^/?]+(\?|$)/.test(r.url()) || r.request().method() !== 'GET') return; try { const d = await r.json(); const w = d?.data ?? d; const s = [/\/jobs\//.test(r.url()) ? 'job' : 'world', w?.status, w?.progress?.stage ?? w?.stage, w?.failure_code ?? w?.error_code].filter((x) => typeof x === 'string' && x.length < 40).join('/'); if (s && s !== last && states.length < 60) { last = s; states.push(`${at()}s ${s}`); } } catch {} });
 
   await fit();
   result.baseline = await phase('0-baseline-fit', { seconds: 15 });
@@ -213,23 +222,17 @@ try {
   await page.keyboard.press('Enter'); const sent = at(); log('sent');
   let vs = null;
   for (let i = 0; i < 120; i++) { await sleep(5000); vs = await viewerState(); if (vs.frames?.length && vs.shown === 'true') break; if (i % 6 === 5) log('waiting for the build viewer', JSON.stringify({ frames: vs.frames?.length, shown: vs.shown, last })); }
-  result.viewerShownAfterS = vs?.shown === 'true' ? at() - sent : null; log('viewer', JSON.stringify(vs));
+  result.viewerShownAfterS = vs?.shown === 'true' ? at() - sent : null; log('viewer', JSON.stringify(vs), last, 'stop', await stopCount());
   if (vs?.shown !== 'true') throw new Error('build viewer never shown');
   await sleep(5000);
-  result.cardSize = await phase('1-still-card-size', { seconds: 15 });
   await fit();
-  result.still = await phase('2-still-fit', { seconds: 20 });
-  result.stillCast = await phase('3-still-fit-screencast', { seconds: 20, cast: true });
-  result.moving = await phase('4-moving', { seconds: 12, during: async () => { const p = await pane(); await page.mouse.move(p.x, p.y); for (let i = 0; i < 20; i++) { await page.mouse.wheel(i % 2 ? -150 : 150, 0); await sleep(450); } } });
-  await fit();
-
   // Hand-off: the card far off the window (React Flow unmounts it; the stand-in takes the frame) and back.
   result.handoff = [];
   for (let c = 0; c < CYCLES; c++) {
     const before = await viewerState(); const vf = await viewerFrame(); const d0 = vf ? await readDoc(vf) : null; const n0 = { ...navs };
     const p = await pane(); await page.mouse.move(p.x, p.y);
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(1500, 0); await sleep(150); }
-    const away = []; for (let i = 0; i < 6; i++) { await sleep(1500); const s = await viewerState(); away.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(',') + `|si${s.standIns}`); }
+    const away = []; for (let i = 0; i < 6; i++) { await sleep(1500); const s = await viewerState(); away.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(',') + `|si${s.standIns}|${last}|stop${await stopCount()}`); }
     const awayFrame = await viewerFrame(); const dAway = awayFrame ? await readDoc(awayFrame) : null;
     await sleep(3000); const dAway2 = awayFrame ? await readDoc(awayFrame) : null;
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(-1500, 0); await sleep(150); }
@@ -241,7 +244,15 @@ try {
       awayDrawnFps: dAway && dAway2 ? +((dAway2.drawFrames - dAway.drawFrames) / 3).toFixed(1) : null, frameNavigations: navDelta };
     result.handoff.push(h); log('handoff', c, JSON.stringify(h));
   }
-  result.after = await phase('5-after-handoff-screencast', { seconds: 20, cast: true });
+  result.cardSize = await phase('1-still-card-size', { seconds: 15 });
+  await fit();
+  result.still = await phase('2-still-fit', { seconds: 20 });
+  result.stillCast = await phase('3-still-fit-screencast', { seconds: 20, cast: true });
+  result.moving = await phase('4-moving', { seconds: 12, during: async () => { const p = await pane(); await page.mouse.move(p.x, p.y); for (let i = 0; i < 20; i++) { await page.mouse.wheel(i % 2 ? -150 : 150, 0); await sleep(450); } } });
+  await fit();
+
+  result.after = await phase('5-after-screencast', { seconds: 20, cast: true });
+  log('job', last, 'stop', await stopCount(), JSON.stringify(states));
   if (process.env.FULL_TRACE === '1') { const stop = await startTrace(ctx, page); await sleep(15000); result.trace = await stop(); log('trace', JSON.stringify(result.trace).slice(0, 6000)); }
   result.navigations = navs; result.states = states;
   // End the build: this is a test canvas.
