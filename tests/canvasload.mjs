@@ -94,7 +94,7 @@ try {
   if (process.env.CM_SHARE) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
-  if (SHARE_URL && process.env.MODE === 'reshoot' && !CANVAS) {
+  if (SHARE_URL && ['reshoot', 'clipwait'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
@@ -151,7 +151,7 @@ try {
     p1.directorLines = JSON.parse(JSON.stringify(directorLines));
     diagLog.calls.push(`${sec()}s --- reloaded; phase 2: opening the film set ---`); log('phase 1', JSON.stringify(p1));
   } else { log('canvas loaded, settling 25 s'); await sleep(25000); }
-  await dismiss(page);
+  if (process.env.MODE !== 'clipwait') await dismiss(page);
   if (DIAG) {
     // Watch the film set cards for up to PLAY_SECONDS (default 20 → at least 120 s here) and print what they show, then the logs.
     const cards = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
@@ -200,6 +200,40 @@ try {
     Object.assign(result, { calls: diagLog.calls, failed: diagLog.failed, console: diagLog.console, pageErrors: diagLog.pageErrors, images: diagLog.images, directorLines });
     await shot(page, 'diag');
     throw Object.assign(new Error('diag done'), { done: true });
+  }
+  if (process.env.MODE === 'clipwait') {
+    // Sway 11-30 (4.1 clip check): the canvas left untouched (no mouse, no keys, no popup dismissing) while a shot card waits for its clip:
+    // when the hidden clip render frame comes up, the render's own messages to the canvas (state, pct, reason: background), until it says
+    // done / failed or the frame goes (or CYCLES minutes), then one reload and the cards' clip state as clipinfo prints it. Numbers only.
+    const t0 = Date.now(); const WAIT_MS = Number(process.env.CYCLES || 20) * 60_000; const s = () => Math.round((Date.now() - t0) / 1000);
+    await page.evaluate(() => { window.__clipMsgs = []; addEventListener('message', (e) => { const d = e.data; if (d && d.type === 'cinemap-clip-render' && window.__clipMsgs.length < 400) window.__clipMsgs.push({ at: Date.now(), state: String(d.state).slice(0, 12), pct: typeof d.pct === 'number' ? d.pct : null, reason: typeof d.reason === 'string' ? d.reason.slice(0, 20) : null }); }); });
+    const cw = (result.clipwait = { frameAt: null, goneAt: null, ends: null, msgs: [], timeline: [], frameConsole: [] });
+    page.on('console', (m) => { const f = m.location?.()?.url || ''; if (!/render=clips/.test(f) && !/clip-render/.test(f)) return; if (cw.frameConsole.length >= 40) return; const tx = m.text(); const tag = /^\[([\w-]{1,24})\]/.exec(tx); cw.frameConsole.push(`${s()}s ${m.type()} ${tag ? `[${tag[1]}] ` : ''}${scrub(tx.replace(/^\[[\w-]{1,24}\]\s*/, '')).replace(/「[^」]*」/g, '「…」').slice(0, 120)}`); });
+    let seen = false, lastLen = 0, endAt = null;
+    while (Date.now() - t0 < WAIT_MS) {
+      const c = await census(); const n = c.byKind?.clipRender?.n || 0;
+      if (n && cw.frameAt === null) { cw.frameAt = s(); seen = true; log('clip render frame up at', cw.frameAt, 's'); }
+      if (!n && seen && cw.goneAt === null) { cw.goneAt = s(); log('clip render frame gone at', cw.goneAt, 's'); }
+      const msgs = await page.evaluate(() => window.__clipMsgs || []).catch(() => []);
+      for (const m of msgs.slice(lastLen)) { const row = { t: Math.round((m.at - t0) / 1000), state: m.state, pct: m.pct, reason: m.reason }; const prev = cw.msgs[cw.msgs.length - 1]; if (!prev || prev.state !== row.state || row.state !== 'rendering' || (row.pct ?? 0) - (prev.pct ?? 0) >= 10) cw.msgs.push(row); if (['done', 'failed'].includes(m.state) && !cw.ends) { cw.ends = { t: row.t, state: m.state }; endAt = Date.now(); log('clip', m.state, 'at', row.t, 's'); } }
+      lastLen = msgs.length;
+      if (cw.timeline.length < 200) cw.timeline.push({ t: s(), frame: n, nodes: c.nodes });
+      if (endAt && Date.now() - endAt > 20000) break;
+      if (seen && cw.goneAt !== null && Date.now() - t0 > (cw.goneAt + 30) * 1000) break;
+      await sleep(10000);
+    }
+    log('clipwait', JSON.stringify(cw));
+    await shot(page, 'clipwait-end');
+    // the cards as the canvas reads them after a reload (the overview answer), as clipinfo prints them
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    const r1 = Date.now() + 120000; while (Date.now() < r1 && !(await page.locator('.react-flow__node').count().catch(() => 0))) await sleep(2000); await sleep(15000);
+    const cut = (v) => (typeof v === 'string' ? v.slice(0, 8) : v ?? null);
+    const clean = (v) => (typeof v === 'string' ? v.replace(/https?:\/\/\S+/g, '<url>').slice(0, 200) : v ?? null);
+    result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap; const clip = c.clip || null;
+      return { node: cut(n.id || n.node_id), type: n.type, role: c.role ?? (n.type === 'cinemap-world' ? 'world' : null), status: c.status ?? null, pending: c.pending ?? null, render: cut(c.render_id), hasSrc: !!n.data.src,
+        clip: clip ? { state: clip.state, code: clip.code ?? null, reason: clean(clip.reason), pct: clip.pct ?? null, attempts: clip.attempts ?? null } : null, error: clean(c.error ?? c.error_code ?? null) }; });
+    log('cinemap nodes', JSON.stringify(result.cinemapNodes));
+    throw Object.assign(new Error('clipwait done'), { done: true });
   }
   if (process.env.MODE === 'clipinfo') {
     // Sway 11-28: what the shot cards say about their clips (state, code, the runner's reason), the groups per job. Ids cut to 8, no names,
