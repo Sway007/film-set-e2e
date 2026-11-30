@@ -153,9 +153,12 @@ function instrument() {
   class MicroChannel { constructor() { const c = new MC(), p1 = c.port1, post = c.port2.postMessage.bind(c.port2); c.port2.postMessage = (m, ...rest) => { if (X.on && m === 0 && !rest.length && typeof p1.onmessage === 'function') { if (X.ev) X.ev.yields++; const h = p1.onmessage; queueMicrotask(() => h.call(p1, { data: 0 })); return undefined; } return post(m, ...rest); }; return c; } }
   const VE = window.VideoEncoder?.prototype, qd = VE && Object.getOwnPropertyDescriptor(VE, 'encodeQueueSize'), enc0 = VE?.encode;
   X.setVariant = (v) => {
-    globalThis.__labLegacy = v === 'b' ? { drawView: true } : undefined;
+    globalThis.__labLegacy = v === 'b' || v === 'nb' ? { drawView: true } : undefined;
     try { X.hookPins(); } catch {}
-    X.freezePins = v === 'f'; X.gCam = v === 'g';
+    X.freezePins = v === 'f' || v === 'nf'; X.gCam = v === 'g';
+    // n*: the director's film look off for this export (exportMP4's own single draw per frame, no look.draw / day table); restored after
+    X.lk ??= window.__director?.filmLook ?? null;
+    if (X.lk) { if (/^n/.test(v)) { if (!('__xfL' in X)) { X.__xfL = X.lk.look; X.lk.set(null); } } else if ('__xfL' in X) { X.lk.set(X.__xfL); delete X.__xfL; } }
     window.MessageChannel = v === 'c0' ? MicroChannel : MC;
     if (VE && qd && enc0) {
       if (v === 'c1') {
@@ -163,9 +166,9 @@ function instrument() {
         VE.encode = function (...a) { const r = enc0.apply(this, a); if (X.on) { this.__xfHold = true; X.ev.yields++; raf(() => setTimeout(() => { this.__xfHold = false; this.dispatchEvent(new Event('dequeue')); }, 0)); } return r; };
       } else { Object.defineProperty(VE, 'encodeQueueSize', qd); VE.encode = enc0; }
     }
-    const fl = window.__director?.filmLook?.look;
+    const fl = window.__director?.filmLook?.look ?? null;
     if (fl) { if (v === 'e') { if (!('__xfRef' in X)) X.__xfRef = fl.ref; fl.ref = null; } else if ('__xfRef' in X) { fl.ref = X.__xfRef; delete X.__xfRef; } }
-    return { freeze: !!X.freezePins, gCam: !!X.gCam, pinsHooked: X.pinsHooked, legacy: !!globalThis.__labLegacy, mc: window.MessageChannel === MC ? 'native' : 'micro', enc: VE?.encode === enc0 ? 'native' : 'hold', ref: fl ? (fl.ref ? 'on' : 'off') : 'nolook' };
+    return { freeze: !!X.freezePins, gCam: !!X.gCam, pinsHooked: X.pinsHooked, legacy: !!globalThis.__labLegacy, mc: window.MessageChannel === MC ? 'native' : 'micro', enc: VE?.encode === enc0 ? 'native' : 'hold', ref: fl ? (fl.ref ? 'on' : 'off') : 'nolook', look: X.lk?.look ? 'on' : 'off' };
   };
   return { smHooked: X.smHooked, pinsHooked: X.pinsHooked, vf: typeof VF, webgpu: !!R.isWebGPURenderer, ve: !!VE };
 }
