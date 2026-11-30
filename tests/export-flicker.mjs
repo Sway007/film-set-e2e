@@ -16,7 +16,7 @@ import { FE, BFF, OUT, launch, signIn, dismiss, sleep, log, result, save, shot }
 
 const CM = process.env.CM_HOST || 'pr-11305.cinemap.space';
 const SPAN = Math.max(1, Math.min(6, Number(process.env.PLAY_SECONDS || 3) || 3)); // seconds of the shot exported per variant
-const ONLY = (process.env.MODE && !['frame', 'scan', 'find'].includes(process.env.MODE) ? process.env.MODE : 'a,b,c0,c1,e,a2').split(',').map((s) => s.trim()).filter(Boolean);
+const ONLY = (process.env.MODE && !['frame', 'scan', 'find'].includes(process.env.MODE) ? process.env.MODE : 'a,b,c0,c1,e,f,g,a2').split(',').map((s) => s.trim()).filter(Boolean);
 const KEEP = path.join(os.homedir(), '.film-set-e2e', 'export-flicker-scene.txt'); // the chosen world, kept on this Mac only
 const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').slice(0, 240);
 
@@ -51,7 +51,29 @@ function instrument() {
       mode: (() => { try { return window.__interior?.mode ?? null; } catch { return null; } })(), hemiK: tune?.hemiK ?? null, expK: tune?.expK ?? null,
       mainCam: v3(W.camera.position), tgt: v3(W.controls?.target), smNeeds: !!R.shadowMap?.needsUpdate, smAuto: !!R.shadowMap?.autoUpdate, smSig: sc(),
       fog: W.scene.fog ? `${r3(W.scene.fog.near)}|${r3(W.scene.fog.far)}|${W.scene.fog.color?.getHexString?.()}` : null, bg: W.scene.background?.isColor ? W.scene.background.getHexString() : null,
+      ...X.lights(), ...X.inner(),
     };
+  };
+  // every light (type + index only, no names): visible, intensity, colour, position / target, shadow switches and shadow camera
+  const effVis = (o) => { for (let p = o; p; p = p.parent) if (p.visible === false) return false; return true; };
+  X.lights = () => {
+    const o = {}; let k = 0;
+    W.scene.traverse?.((l) => {
+      if (!l.isLight || k >= 24) return; const t = l.isDirectionalLight ? 'D' : l.isHemisphereLight ? 'H' : l.isPointLight ? 'P' : l.isSpotLight ? 'S' : l.isLightProbe ? 'Q' : l.isAmbientLight ? 'A' : l.isRectAreaLight ? 'R' : 'X';
+      const sh = l.castShadow && l.shadow ? (() => { const c = l.shadow.camera; return `sh${l.shadow.autoUpdate ? 'A' : '-'}${l.shadow.needsUpdate ? 'N' : '-'}${l.shadow.map ? 'M' : '-'}|${c.isOrthographicCamera ? `${r1(c.left)},${r1(c.right)},${r1(c.top)},${r1(c.bottom)}` : r1(c.fov ?? 0)}|${r1(c.near, 100)},${r1(c.far)}|b${r3(l.shadow.bias * 1000)}`; })() : 'nosh';
+      const pos = l.isHemisphereLight || l.isLightProbe || l.isAmbientLight ? '' : v3(l.getWorldPosition(new l.position.constructor()));
+      const tg = l.target ? v3(l.target.position) : '';
+      const ex = l.isLightProbe ? `sh0=${v3(l.sh?.coefficients?.[0])}` : l.isHemisphereLight ? `g${l.groundColor.getHexString()}` : '';
+      o[`L${k}`] = `${t}${effVis(l) ? 'v' : 'h'} I${r3(l.intensity)} c${l.color?.getHexString?.() ?? ''} ${pos} t${tg} ${sh} ${ex}`; k++;
+    });
+    o.Ln = k; return o;
+  };
+  // interior layer state readable from outside (window.__interior: mode, view owned, pins count, tuning, mood, night) + director look main / day
+  X.inner = () => {
+    const o = {}; try { const I = window.__interior; o.iMode = I?.mode ?? null; o.iOwned = !!I?.view?.owned; o.iPins = I?.view?.pins?.length ?? null; o.iCluster = !!I?.M?.cluster; const tu = I?.light?.tuning; o.iTune = tu ? `${tu.hemiK}|${tu.expK}` : null; o.iMood = I?.light?.mood ?? null; o.iNight = I?.light?.night ?? null; } catch (e) { o.iErr = String(e?.message).slice(0, 40); }
+    try { const s = window.__director?.filmLook?.stats?.(); o.lkMain = s?.main ?? null; const d = s?.day; if (d) o.lkDay = `open${d.open}|key${d.key}|aim${d.aim}|aimed${d.aimed}|up${(d.up ?? []).join(',')}|dn${(d.dn ?? []).join(',')}|glow${d.glow}|lamps${d.lamps}`; o.lkLight = s?.light ?? null; } catch {}
+    try { const A = W.ambience; o.aAim = typeof A?.aim === 'function' ? 'fn' : String(A?.aim ?? null); o.aFilm = A?.film ? (A.film.draw ? 'draw' : 'on') : 'off'; } catch {}
+    return o;
   };
   // count calls of the ambience aim (whatever function is installed there) per exported frame without wrapping it (look.js compares A.aim === aimFn)
   // main loop frames: every rAF callback batch
@@ -64,7 +86,11 @@ function instrument() {
     if (X.on && scene === W.scene) { if (cam === W.camera) X.ev.mainRenders++; else if (cam?.isPerspectiveCamera) X.ev.exportRenders++; else X.ev.otherRenders++; }
     if (X.on && scene === W.scene) { try { const st = X.snap(); if (cam === W.camera) { X.ev.rm = st; } else if (cam?.isPerspectiveCamera) { X.ev.rxN = (X.ev.rxN || 0) + 1; if (!X.ev.rx0) X.ev.rx0 = st; X.ev.rx = st; } } catch (e) { if (X.errs.length < 5) X.errs.push('snap ' + String(e?.message).slice(0, 60)); } }
     const prev = curCam; curCam = scene === W.scene ? cam : prev;
-    try { return render0(scene, cam, ...rest); } finally { curCam = prev; }
+    const isEx = X.on && scene === W.scene && cam !== W.camera && cam?.isPerspectiveCamera;
+    if (isEx) { const a = W.camera.getWorldPosition(new cam.position.constructor()), b = cam.getWorldPosition(new cam.position.constructor()); X.ev.camGap = Math.max(X.ev.camGap ?? 0, r3(a.distanceTo(b))); }
+    let gwp = null;
+    if (isEx && X.gCam) { gwp = W.camera.getWorldPosition; W.camera.getWorldPosition = (t) => cam.getWorldPosition(t); X.ev.gHits = (X.ev.gHits ?? 0) + 1; }
+    try { return render0(scene, cam, ...rest); } finally { curCam = prev; if (gwp) W.camera.getWorldPosition = gwp; }
   };
   // shadow map renders: which ones really redraw the map (autoUpdate or needsUpdate at entry), with the sun shadow camera used
   const SM = R.shadowMap;
@@ -78,6 +104,28 @@ function instrument() {
     };
     X.smHooked = true;
   } else X.smHooked = false;
+  // interior view.pins (run only in main-camera renders): wrap each, record what it changed; X.freezePins skips them while an export runs (variant f)
+  X.pinsHooked = 0;
+  X.hookPins = () => {
+    const P = window.__interior?.view?.pins; if (!Array.isArray(P)) return 0;
+    for (let k = 0; k < P.length; k++) {
+      const f = P[k]; if (f.__xf) continue;
+      const w = function (...a) {
+        if (X.on && X.freezePins) { X.ev.pinSkip = (X.ev.pinSkip ?? 0) + 1; return undefined; }
+        if (!X.on) return f.apply(this, a);
+        const h = W.scene.children.find((c) => c.isHemisphereLight), b = { e: R.toneMappingExposure, h: h?.intensity, si: sun.intensity, sp: sun.position.clone(), bg: W.scene.background?.isColor ? W.scene.background.getHex() : null, fg: W.scene.fog?.color?.getHex?.() };
+        try { return f.apply(this, a); } finally {
+          X.ev.pins = (X.ev.pins ?? 0) + 1;
+          const d = []; if (R.toneMappingExposure !== b.e) d.push(`exp${r3(b.e)}>${r3(R.toneMappingExposure)}`); if (h && h.intensity !== b.h) d.push(`hemi${r3(b.h)}>${r3(h.intensity)}`); if (sun.intensity !== b.si) d.push(`sunI${r3(b.si)}>${r3(sun.intensity)}`);
+          if (sun.position.distanceTo(b.sp) > 1e-3) d.push(`sunMv${r3(sun.position.distanceTo(b.sp))}`); if (W.scene.background?.isColor && W.scene.background.getHex() !== b.bg) d.push('bg'); if (W.scene.fog?.color && W.scene.fog.color.getHex() !== b.fg) d.push('fog');
+          if (d.length) X.ev[`pin${k}`] = d.join(' ');
+        }
+      };
+      w.__xf = true; P[k] = w; X.pinsHooked++;
+    }
+    return X.pinsHooked;
+  };
+  try { X.hookPins(); } catch (e) { X.errs.push('pins ' + String(e?.message).slice(0, 60)); }
   // per exported frame: the canvas handed to the encoder
   const g = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d', { willReadFrequently: true });
   const lookStats = () => { try { const s = window.__director?.filmLook?.stats?.(); if (!s) return null; const o = {}; for (const [k, v] of Object.entries(s)) { if (typeof v === 'number' && Number.isFinite(v)) o[k] = r1(v, 1000); else if (typeof v === 'boolean') o[k] = v; else if (typeof v === 'string' && v.length < 40) o[k] = v; } return o; } catch (e) { return { err: String(e?.message).slice(0, 60) }; } };
@@ -90,8 +138,9 @@ function instrument() {
     f.sunI = r1(sun.intensity, 1000); f.fog = W.scene.fog ? `${r1(W.scene.fog.near)}|${r1(W.scene.fog.far)}` : null;
     try { f.interior = window.__interior?.mode ?? null; } catch { f.interior = null; }
     f.film = !!W.ambience?.film; f.aimFn = typeof W.ambience?.aim === 'function';
+    try { f.fin = { ...X.lights(), ...X.inner() }; } catch {}
     f.rx = X.ev.rx ?? null; f.rx0 = X.ev.rx0 ?? null; f.rm = X.ev.rm ?? null; f.rxN = X.ev.rxN ?? 0;
-    f.ev = { ...X.ev, rx: undefined, rx0: undefined, rm: undefined, smMain: X.ev.smMain.length, smExport: X.ev.smExport.length, smExportSigs: [...new Set(X.ev.smExport)], smMainSigs: [...new Set(X.ev.smMain)] };
+    f.ev = { ...X.ev, rx: undefined, rx0: undefined, rm: undefined, pins: X.ev.pins ?? 0, pinSkip: X.ev.pinSkip ?? 0, camGap: X.ev.camGap ?? null, gHits: X.ev.gHits ?? 0, pin0: X.ev.pin0 ?? '', pin1: X.ev.pin1 ?? '', pin2: X.ev.pin2 ?? '', smMain: X.ev.smMain.length, smExport: X.ev.smExport.length, smExportSigs: [...new Set(X.ev.smExport)], smMainSigs: [...new Set(X.ev.smMain)] };
     X.ev = newEv();
     X.frames.push(f);
   };
@@ -105,6 +154,8 @@ function instrument() {
   const VE = window.VideoEncoder?.prototype, qd = VE && Object.getOwnPropertyDescriptor(VE, 'encodeQueueSize'), enc0 = VE?.encode;
   X.setVariant = (v) => {
     globalThis.__labLegacy = v === 'b' ? { drawView: true } : undefined;
+    try { X.hookPins(); } catch {}
+    X.freezePins = v === 'f'; X.gCam = v === 'g';
     window.MessageChannel = v === 'c0' ? MicroChannel : MC;
     if (VE && qd && enc0) {
       if (v === 'c1') {
@@ -114,9 +165,9 @@ function instrument() {
     }
     const fl = window.__director?.filmLook?.look;
     if (fl) { if (v === 'e') { if (!('__xfRef' in X)) X.__xfRef = fl.ref; fl.ref = null; } else if ('__xfRef' in X) { fl.ref = X.__xfRef; delete X.__xfRef; } }
-    return { legacy: !!globalThis.__labLegacy, mc: window.MessageChannel === MC ? 'native' : 'micro', enc: VE?.encode === enc0 ? 'native' : 'hold', ref: fl ? (fl.ref ? 'on' : 'off') : 'nolook' };
+    return { freeze: !!X.freezePins, gCam: !!X.gCam, pinsHooked: X.pinsHooked, legacy: !!globalThis.__labLegacy, mc: window.MessageChannel === MC ? 'native' : 'micro', enc: VE?.encode === enc0 ? 'native' : 'hold', ref: fl ? (fl.ref ? 'on' : 'off') : 'nolook' };
   };
-  return { smHooked: X.smHooked, vf: typeof VF, webgpu: !!R.isWebGPURenderer, ve: !!VE };
+  return { smHooked: X.smHooked, pinsHooked: X.pinsHooked, vf: typeof VF, webgpu: !!R.isWebGPURenderer, ve: !!VE };
 }
 
 /** In-page: this page's agent id table ('o20' -> object) answers nothing (window.__agent.ctx.objById), so the director's load of a saved script
@@ -154,7 +205,8 @@ function flatStats(f) {
   o.sc = f.sc; o.exp = f.exp; o.sunI = f.sunI; o.fog = f.fog; o.interior = f.interior; o.smAuto = f.smAuto; o.smNeeds = f.smNeeds;
   o['ev.rafs'] = f.ev.rafs; o['ev.mainRenders'] = f.ev.mainRenders; o['ev.exportRenders'] = f.ev.exportRenders; o['ev.smMain'] = f.ev.smMain; o['ev.smExport'] = f.ev.smExport; o['ev.yields'] = f.ev.yields;
   o['ev.smExportSigN'] = f.ev.smExportSigs.length; o['ev.smExportSig0'] = f.ev.smExportSigs[0] ?? null; o['ev.smMainSig0'] = f.ev.smMainSigs[0] ?? null;
-  for (const [pre, obj] of [['rx.', f.rx], ['rx0.', f.rx0], ['rm.', f.rm]]) put(pre, obj);
+  for (const [pre, obj] of [['rx.', f.rx], ['rx0.', f.rx0], ['rm.', f.rm], ['fin.', f.fin]]) put(pre, obj);
+  for (const k of ['pins', 'pinSkip', 'camGap', 'gHits', 'pin0', 'pin1', 'pin2']) o[`ev.${k}`] = f.ev[k] ?? null;
   o.rxN = f.rxN;
   o['ev.exportSigVsFinal'] = f.ev.smExportSigs.length ? f.ev.smExportSigs.every((s) => s === f.sc) : null;
   return o;
@@ -181,9 +233,10 @@ function summarise(frames, cells) {
     cyc[k] = { distinct: uniq.length, ...c, byPhase, ...(num ? { p3: period3(vals) } : {}) };
   }
   out.stats = cyc; out.constant = consts;
+  out.cyc3 = Object.fromEntries(Object.entries(cyc).filter(([, c]) => c.same3 >= 0.7 && c.changes >= 0.3).map(([k, c]) => [k, { same3: c.same3, changes: c.changes, byPhase: c.byPhase, ...(c.p3 ? { p3: c.p3 } : {}) }]));
   // per-phase averages of the event counters
   for (const k of ['rafs', 'mainRenders', 'exportRenders', 'smMain', 'smExport', 'yields']) out[`ev_${k}`] = phaseMeans(frames.map((f) => f.ev[k]));
-  out.first12 = frames.slice(0, 12).map((f, i) => ({ i, lum: +(reg[i]).toFixed(1), raf: f.ev.rafs, main: f.ev.mainRenders, smM: f.ev.smMain, smE: f.ev.smExport, sigE: f.ev.smExportSigs.length, rxN: f.rxN, exp: f.rx?.exp, hemi: f.rx?.hemiI, sunI: f.rx?.sunI, sun: f.rx?.sunDir, amb: f.rx?.ambDir, mExp: f.rm?.exp, mHemi: f.rm?.hemiI, mSun: f.rm?.sunDir, mode: f.rx?.mode }));
+  out.first12 = frames.slice(0, 12).map((f, i) => ({ i, lum: +(reg[i]).toFixed(1), raf: f.ev.rafs, main: f.ev.mainRenders, smM: f.ev.smMain, smE: f.ev.smExport, sigE: f.ev.smExportSigs.length, rxN: f.rxN, exp: f.rx?.exp, hemi: f.rx?.hemiI, sunI: f.rx?.sunI, sun: f.rx?.sunDir, amb: f.rx?.ambDir, mExp: f.rm?.exp, mHemi: f.rm?.hemiI, mSun: f.rm?.sunDir, mode: f.rx?.mode, pins: f.ev.pins, pinD: [f.ev.pin0, f.ev.pin1, f.ev.pin2].filter(Boolean).join(';') || undefined, gap: f.ev.camGap, iMode: f.rx?.iMode, lkMain: f.rx?.lkMain, day: f.rx?.lkDay, mDay: f.rm?.lkDay }));
   return out;
 }
 
@@ -241,7 +294,7 @@ try {
       await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
       const Fs = await editorFrame(60000); if (!Fs) { result.scan.push({ k, editor: false }); continue; }
       let fl = [];
-      for (let i = 0; i < 6; i++) { fl = await Fs.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
+      for (let i = 0; i < 15; i++) { fl = await Fs.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
       if (!fl.length) { result.scan.push({ k, films: 0 }); log('scan', k, 'films 0'); continue; }
       await Fs.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
       await sleep(4000);
@@ -256,7 +309,7 @@ try {
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
-        const e = { k, j, T: +x.T.toFixed(1), byName, ok: r.ok, code: r.code ?? null, msg: r.msg ? scrubMsg(r.msg).slice(0, 100) : undefined, dir: dirLines.splice(0).slice(-8), frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
+        const e = { k, j, T: +x.T.toFixed(1), byName, ok: r.ok, code: r.code ?? null, msg: r.msg ? scrubMsg(r.msg).slice(0, 100) : undefined, dir: dirLines.splice(0).slice(-8), frames: frames.length, interior: frames[0]?.interior ?? null, iMode: frames[1]?.rx?.iMode ?? null, iCluster: frames[1]?.rx?.iCluster ?? null, pins: frames.reduce((n, f) => n + (f.ev?.pins ?? 0), 0), lkMain: frames[1]?.rx?.lkMain ?? null, day: frames[1]?.rx?.lkDay ?? null, gap: frames[1]?.ev?.camGap ?? null, ph: best ? (() => { const c = best.top[0][0]; const xs = frames.map((f) => f.grid?.[c] ?? 0); return phaseMeans(xs); })() : null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
         result.scan.push(e); log('scan', JSON.stringify(e));
         if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
         if (process.env.MODE === 'find' && r.ok && frames.length > 12 && (!pick || (best?.cells3 ?? 0) > (pick.cells3 ?? 0))) pick = { id: row.id, k, j, x, cells3: best?.cells3 ?? 0, windows: row.windows ?? null, byName };
@@ -336,7 +389,8 @@ try {
     }
     runs[v] = { switch: sw, export: { ...r, err: r.err ? scrub(r.err) : undefined }, ...summarise(frames, cells ?? [...Array(72).keys()].map((k) => k + 72)) };
     log('variant', v, JSON.stringify({ export: runs[v].export, whole: runs[v].whole, region: runs[v].region, ev_rafs: runs[v].ev_rafs, ev_smExport: runs[v].ev_smExport, ev_smMain: runs[v].ev_smMain }));
-    log('variant', v, 'stats', (JSON.stringify(runs[v].stats) ?? 'none').slice(0, 6000));
+    log('variant', v, 'cyc3', (JSON.stringify(runs[v].cyc3) ?? 'none').slice(0, 9000));
+    log('variant', v, 'stats', (JSON.stringify(runs[v].stats) ?? 'none').slice(0, 3000));
     log('variant', v, 'first12', JSON.stringify(runs[v].first12));
     await sleep(3000);
   }
