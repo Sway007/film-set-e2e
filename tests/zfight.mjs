@@ -265,17 +265,17 @@ async function measure(F, pose, clip, { step = 0.004, name = '' } = {}) {
   for (let i = 0; i < 8; i++) { await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: P0, T: T0 }); await sleep(140); await grab(clip); }
   const still = await dec.evaluate(() => window.__dz.flips(10, 0));
   await dec.evaluate(() => window.__dz.reset());
-  let drift = 0;
+  let drift = 0, dv = null;
   for (let i = 0; i < STEPS; i++) {
     const k = i * step, P = P0.map((v, j) => v + U[j] * k), T = T0.map((v, j) => v + U[j] * k);
     await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P, T }); await sleep(140);
-    const at = await F.evaluate(() => window.__zf.camAt()); drift = Math.max(drift, Math.hypot(at[0] - P[0], at[1] - P[1], at[2] - P[2]));
+    const at = await F.evaluate(() => window.__zf.camAt()); drift = Math.max(drift, Math.hypot(at[0] - P[0], at[1] - P[1], at[2] - P[2])); if (i === 0) dv = at.map((v, j) => +(v - P[j]).toFixed(2));
     await grab(clip);
     if (i === 0 && name) await page.screenshot({ path: path.join(OUT, `${name}.png`), clip }).catch(() => {});
   }
   const moving = await dec.evaluate(() => window.__dz.flips(10, 160));
   await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: P0, T: T0 });
-  return { still: { rate: still.rate, changeRate: still.changeRate, px3: still.px3 }, moving, drift: +drift.toFixed(4) };
+  return { still: { rate: still.rate, changeRate: still.changeRate, px3: still.px3 }, moving, drift: +drift.toFixed(4), dv };
 }
 
 /** names the surfaces under the flipping pixels (and a grid): label sets within 1 cm of the first visible hit */
@@ -382,8 +382,12 @@ async function openWorld(id) {
   const until = Date.now() + 90000; let pend = -1;
   while (Date.now() < until) { pend = await F.evaluate(() => { let n = 0; window.__workshop.scene.traverse((m) => { if (m.userData?.remotePending) n++; }); return n; }).catch(() => -1); if (pend === 0) break; await sleep(500); }
   const tBuilt = Date.now() - t0;
+  // the scene settles: mesh / triangle count unchanged for 4 s (or 60 s); then the frame's long animation frames since it loaded
+  let last = '', tStable = Date.now() - t0; const stopAt = Date.now() + 60000, q0 = Date.now();
+  while (Date.now() < stopAt) { const k = await F.evaluate(() => { let n = 0, t = 0; window.__workshop.scene.traverse((m) => { if (m.isMesh && m.geometry) { n++; const g = m.geometry; t += (g.index ? g.index.count : g.attributes.position?.count ?? 0) / 3; } }); return `${n}/${Math.round(t)}`; }).catch(() => ''); if (k !== last) { last = k; tStable = Date.now() - t0; } else if (Date.now() - t0 - tStable > 4000) break; if (Date.now() - q0 > 60000) break; await sleep(300); }
+  const loaf = await F.evaluate((upto) => { const E = performance.getEntriesByType('long-animation-frame'); const nav = performance.timeOrigin; const d = E.map((e) => e.duration); const scr = E.reduce((a, e) => a + (e.scripts ?? []).reduce((b, s) => b + s.duration, 0), 0); return { n: E.length, sum: Math.round(d.reduce((a, b) => a + b, 0)), max: Math.round(Math.max(0, ...d)), script: Math.round(scr), lastEnd: Math.round(Math.max(0, ...E.map((e) => e.startTime + e.duration))) }; }).catch(() => null);
   const eng = await F.evaluate(() => { const E = performance.getEntriesByType('resource').filter((e) => /\/api\/engine\/kinds?\b/.test(e.name)); const d = E.map((e) => e.duration).sort((a, b) => a - b); return { n: E.length, browserCached: E.filter((e) => e.transferSize === 0 && e.decodedBodySize > 0).length, p50: Math.round(d[d.length >> 1] ?? 0), max: Math.round(d[d.length - 1] ?? 0), sum: Math.round(d.reduce((a, b) => a + b, 0)), lastEnd: Math.round(Math.max(0, ...E.map((e) => e.responseEnd))) }; }).catch(() => null);
-  return { F, timing: { editor: tEditor, kits: tKits, built: tBuilt, pendingLeft: pend, engine: eng } };
+  return { F, timing: { editor: tEditor, kits: tKits, built: tBuilt, pendingLeft: pend, stable: tStable, tris: last, loaf, engine: eng } };
 }
 
 /** close-ups: screenshot each pose (kept on this Mac, by world label / variant), compared with the other variants' stored shots */
@@ -507,6 +511,7 @@ async function kindsFlow() {
   log('kind worlds', JSON.stringify(result.kindWorlds));
   if (!picks.length) throw new Error('no world with the target kinds');
   result.kinds = {};
+  if (/\btiming\b/.test(MODE)) { result.reopen = []; for (let r = 0; r < 3; r++) { const ow = await openWorld(picks[0].id); result.reopen.push(ow.timing); log('W1 reopen', r, VAR, JSON.stringify(ow.timing)); } }
   for (const [i, pk] of picks.entries()) {
     const label = `W${i + 1}`; const R = (result.kinds[label] = {});
     const ow = await openWorld(pk.id); const F = ow.F; R.timing = ow.timing; log(label, 'timing', VAR, JSON.stringify(ow.timing));
@@ -522,7 +527,7 @@ async function kindsFlow() {
       S.sweeps = {};
       for (const ps of KP.poses) {
         const m = await measure(F, ps, clip, { step: 0.006, name: `${lab}-${ps.tag}` });
-        S.sweeps[ps.tag] = { rate: m.moving.rate, changeRate: m.moving.changeRate, px1: m.moving.px1, px3: m.moving.px3, still: m.still.rate, drift: m.drift };
+        S.sweeps[ps.tag] = { rate: m.moving.rate, changeRate: m.moving.changeRate, px1: m.moving.px1, px3: m.moving.px3, still: m.still.rate, drift: m.drift, dv: m.dv, floor: ps.floor };
         log(lab, 'sweep', ps.tag, VAR, JSON.stringify(S.sweeps[ps.tag]));
         if (m.moving.rate > 30) { const surf = await surfaces(F, ps, m.moving.top.slice(0, 80)); S.sweeps[ps.tag].under = surf.under.slice(0, 5).map((u) => ({ k: u.k.replace(/\|[^|]*\|/, '|'), n: u.n, gaps: u.gaps })); log(lab, 'sweep', ps.tag, 'surfaces', JSON.stringify(S.sweeps[ps.tag].under)); }
       }
