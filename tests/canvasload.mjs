@@ -96,11 +96,12 @@ if (DIAG) {
 async function openFilmSet() {
   const world = cmNodes.list.find((n) => n.type === 'cinemap-world'); const o = { world: !!world };
   let pt = world ? await centreNode(page, world, cmNodes.all || cmNodes.list).catch(() => null) : null; o.centred = !!pt;
-  if (!pt && world) { const title = [world.data?.title, world.data?.label, world.data?.name, world.data?.cinemap?.name].find((v) => typeof v === 'string' && v.trim());
+  if (!pt && world) { const title = [world.data?.title, world.data?.label, world.data?.name, world.data?.cinemap?.title, world.data?.cinemap?.name].find((v) => typeof v === 'string' && v.trim());
     if (title) pt = await focusBySearch(page, title.trim().slice(0, 40)).catch(() => null); o.searched = !!pt; }
-  if (world) { const d = world.data || {}; o.dataKeys = Object.keys(d).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 30); o.cinemapKeys = Object.keys(d.cinemap || {}).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40); o.titleIn = ['title', 'label', 'name'].filter((k) => typeof d[k] === 'string' && d[k].trim()).concat(typeof d.cinemap?.name === 'string' && d.cinemap.name.trim() ? ['cinemap.name'] : []); }
+  if (world) { const d = world.data || {}; o.dataKeys = Object.keys(d).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 30); o.cinemapKeys = Object.keys(d.cinemap || {}).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40); o.titleIn = ['title', 'label', 'name'].filter((k) => typeof d[k] === 'string' && d[k].trim()).concat(['title', 'name'].filter((k) => typeof d.cinemap?.[k] === 'string' && d.cinemap[k].trim()).map((k) => `cinemap.${k}`)); }
   o.cardTitleShown = await page.evaluate(() => { const n = [...document.querySelectorAll('.react-flow__node')].find((x) => /cinemap-world/.test(x.className) || x.querySelector('[data-testid^="cinemap-world"]')); if (!n) return null; const t = n.querySelector('[data-testid*="title"], [class*="title"]'); return t ? (t.textContent || '').trim().length > 0 : 'noTitleEl'; }).catch(() => null);
   if (!pt) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); o.enterButtonOnly = true; await sleep(3000); } }
+  if (pt) { await sleep(4000); o.cardBeforeOpen = await lockedState(); }
   if (pt) { await page.mouse.dblclick(pt.x, pt.y); await sleep(3000); if (!(await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0))) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); o.enterButton = true; } } }
   o.dialog = (await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0)) > 0; return o;
 }
@@ -111,7 +112,8 @@ const lockedState = () => page.evaluate(() => {
   const ifr = [...document.querySelectorAll('iframe')].map((f) => host(f.src));
   const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]');
   const imgs = [...document.querySelectorAll('[data-testid^="cinemap-world"] img, .react-flow__node img')].filter((i) => /cinemap/.test(host(i.currentSrc || i.src)));
-  return { locked: L.length, variants: L.map((e) => e.dataset.variant || '?'), openLink: document.querySelectorAll('[data-testid="cinemap-world-preview-locked-open"]').length,
+  const cards = [...document.querySelectorAll('[data-testid="cinemap-world-face"], [data-testid="cinemap-world-cover"]')].length;
+  return { worldCardEls: cards, worldTestids: [...new Set([...document.querySelectorAll('[data-testid^="cinemap-world"]')].map((e) => e.getAttribute('data-testid')))].slice(0, 15), locked: L.length, variants: L.map((e) => e.dataset.variant || '?'), openLink: document.querySelectorAll('[data-testid="cinemap-world-preview-locked-open"]').length,
     dialog: !!d, dialogIframes: d ? [...d.querySelectorAll('iframe')].map((f) => (/cinemap/.test(host(f.src)) ? 'cinemap' : /vercel\.com/.test(host(f.src)) ? 'vercel.com' : 'other')) : [],
     vercelIframes: ifr.filter((h) => /vercel\.com$/.test(h)).length, cinemapIframes: ifr.filter((h) => /cinemap/.test(h) && !h.startsWith('tapnow-')).length,
     loading3d: /Loading the 3D view|正在加载 3D/.test(d?.textContent || ''), refused: /refused to connect|拒绝了连接/.test(document.body.textContent || ''),
