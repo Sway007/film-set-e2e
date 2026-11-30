@@ -164,13 +164,19 @@ async function phase(name, { seconds = 20, cast = false, during = null } = {}) {
 }
 
 const pane = () => page.evaluate(() => { const r = document.querySelector('.react-flow')?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
-async function fit() { const p = await pane(); if (!p) return; await page.mouse.move(p.x + 200, p.y + 150); await page.keyboard.press('f').catch(() => {}); await sleep(3000); }
+async function fit() { const p = await pane(); if (!p) return; await page.mouse.move(p.x + 200, p.y + 150); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('fit zoom', await page.evaluate(() => { const v = document.querySelector('.react-flow__viewport'); return v ? +new DOMMatrix(getComputedStyle(v).transform).a.toFixed(3) : null; }).catch(() => null)); }
 
 try {
   // Vercel share cookies for both previews (masked inputs; never logged).
   if (process.env.VERCEL_SHARE) await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   if (process.env.CM_SHARE) await page.goto(`https://${CM_HOST}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await sleep(2000);
+  // MODE=reuse: the newest clone an earlier flicker-build run on this Mac made, instead of cloning again.
+  if (process.env.MODE === 'reuse' && !CANVAS) {
+    const root = path.dirname(OUT);
+    const found = fs.readdirSync(root).filter((d) => /flicker-build/.test(d)).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; fs.writeFileSync(path.join(OUT, 'cloned-canvas.txt'), CANVAS + '\n'); result.reusedClone = true; log('reusing the last clone'); }
+  }
   if (SHARE_URL && !CANVAS) {
     await page.goto(SHARE_URL, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     log('opened the share link; waiting up to 15 min for Clone Project (sign in in the Mac window if asked)');
