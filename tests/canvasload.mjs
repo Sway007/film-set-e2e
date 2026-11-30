@@ -147,7 +147,12 @@ try {
     const opened = () => page.evaluate(() => { const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]'); if (!d) return { dialog: false };
       const words = [...d.querySelectorAll('*')].filter((e) => e.children.length === 0).map((e) => e.textContent.trim()).filter((t) => t && t.length < 140 && /404|not ?found|fail|error|couldn|can't|cannot|unable|belongs|copy|load|失败|无法|找不到|加载|复制|别人/i.test(t));
       return { dialog: true, testids: [...new Set([...d.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')))].slice(0, 40), iframes: [...d.querySelectorAll('iframe')].map((f) => { try { const x = new URL(f.src); return `${x.host.split('.')[0]}${x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>')}`; } catch { return '?'; } }), words: [...new Set(words)].slice(0, 12) }; }).catch((e) => ({ error: e.message.slice(0, 80) }));
-    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), cards: await cards(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
+    // each CineMap node viewer's own state (window.cmNode): state, revision set, shots count, errors it posted to the canvas (codes only)
+    const viewers = async () => { const out = []; for (const f of page.frames()) { let u; try { u = new URL(f.url()); } catch { continue; } if (!/^pr-\d+\.cinemap\.space$/.test(u.host) || !u.pathname.startsWith('/p/')) continue;
+      out.push(await f.evaluate(() => { const n = window.cmNode; if (!n) return { cmNode: false, ready: document.readyState };
+        const errs = n.sent.filter((m) => m?.type === 'error').map((m) => `${m.payload?.code}`); const types = [...new Set(n.sent.map((m) => m?.type))];
+        return { state: n.state, rev: n.revision != null, shots: n.shots.length, polling: n.polling, streaming: n.streaming, stream: n.stream, parentOrigin: n.parentOrigin ? new URL(n.parentOrigin).host.split('.')[0] : null, posted: types, errors: errs, status: (document.getElementById('nv-status')?.textContent || '').slice(0, 80) }; }).catch((e) => ({ error: e.message.slice(0, 60) }))); } return out; };
+    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), viewers: await viewers(), opened: await opened() }); if (result.cardTimeline.length === 2) await shot(page, 'diag-opened'); await sleep(15000); }
     // scene ids as the canvas first loaded vs later: changed = the copy (adopt) happened
     const origSceneIds = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
     result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap || {}; let oh = null; try { oh = c.origin ? new URL(c.origin).host : null; } catch {}
