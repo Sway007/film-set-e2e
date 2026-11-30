@@ -119,6 +119,14 @@ function instrument() {
   return { smHooked: X.smHooked, vf: typeof VF, webgpu: !!R.isWebGPURenderer, ve: !!VE };
 }
 
+/** In-page: this page's agent id table ('o20' -> object) answers nothing (window.__agent.ctx.objById), so the director's load of a saved script
+ *  resolves every 'oNN' literal by the object's name (camera/director/pair.js loadPair fallback). Returns what it changed. */
+function idsByName() {
+  const none = () => null; const out = [];
+  try { if (window.__agent?.ctx) { window.__agent.ctx.__xfObjById ??= window.__agent.ctx.objById; window.__agent.ctx.objById = none; out.push('ctx'); } else if (!window.__agent) { window.__agent = { ctx: { objById: none } }; out.push('stub'); } else { window.__agent.ctx = { objById: none }; out.push('ctx-new'); } } catch (e) { out.push('err'); }
+  return out;
+}
+
 /** Period-3 strength of a series: residual after a centred 3-tap mean, its mean per i % 3 (amplitude) vs the rest. */
 function period3(xs) {
   const r = [], ph = [[], [], []];
@@ -235,23 +243,29 @@ try {
       await sleep(4000);
       const inst = await Fs.evaluate(instrument).catch((e) => String(e?.message).slice(0, 60));
       for (const [j, x] of fl.slice(0, 4).entries()) {
-        const r = await Fs.evaluate(async ({ x, t1 }) => { const X = window.__xf; X.frames = []; X.on = true; X.reset(); try { await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1 }); return { ok: true }; } catch (e) { return { ok: false, code: e?.code ?? 'err', msg: String(e?.message ?? '').slice(0, 300) }; } finally { X.on = false; } }, { x, t1: Math.min(x.T, 2) }).catch(() => ({ ok: false, code: 'eval' }));
+        const exp1 = () => Fs.evaluate(async ({ x, t1 }) => { const X = window.__xf; X.frames = []; X.on = true; X.reset(); try { await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1 }); return { ok: true }; } catch (e) { return { ok: false, code: e?.code ?? 'err', msg: String(e?.message ?? '').slice(0, 300) }; } finally { X.on = false; } }, { x, t1: Math.min(x.T, 2) }).catch(() => ({ ok: false, code: 'eval' }));
+        let r = await exp1(), byName = false;
+        // 4.4 copies: an old saved script (no ids) whose 'oNN' literals this page's id table maps to other objects, so the name fallback
+        // (pair.js loadPair) collides with an object another S.prop already took ("已经登记成"). White-box only: make this page's id table
+        // answer nothing for the load, so every literal goes through the by-name fallback, and try once more.
+        if (!r.ok && r.code === 'LOAD_FAILED' && /已经登记成/.test(r.msg ?? '')) { await Fs.evaluate(idsByName).catch(() => null); byName = true; dirLines.push('-- retry with ids by name --'); r = await exp1(); }
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
-        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, msg: r.msg ? scrubMsg(r.msg).slice(0, 100) : undefined, dir: dirLines.splice(0).slice(-8), frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
+        const e = { k, j, T: +x.T.toFixed(1), byName, ok: r.ok, code: r.code ?? null, msg: r.msg ? scrubMsg(r.msg).slice(0, 100) : undefined, dir: dirLines.splice(0).slice(-8), frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
         result.scan.push(e); log('scan', JSON.stringify(e));
         if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
-        if (process.env.MODE === 'find' && r.ok && frames.length > 12 && (!pick || (best?.cells3 ?? 0) > (pick.cells3 ?? 0))) pick = { id: row.id, k, j, x, cells3: best?.cells3 ?? 0, windows: row.windows ?? null };
+        if (process.env.MODE === 'find' && r.ok && frames.length > 12 && (!pick || (best?.cells3 ?? 0) > (pick.cells3 ?? 0))) pick = { id: row.id, k, j, x, cells3: best?.cells3 ?? 0, windows: row.windows ?? null, byName };
       }
       void inst;
       if (pick?.cells3 >= 3) break; // period 3 reproduced: measure this one
     }
     if (process.env.MODE !== 'find' || !pick) throw Object.assign(new Error(pick ? 'scan done' : 'find: no director shoot exported'), { done: process.env.MODE !== 'find' });
-    result.pick = { k: pick.k, j: pick.j, cells3: pick.cells3, windows: pick.windows }; log('pick', JSON.stringify(result.pick));
+    result.pick = { k: pick.k, j: pick.j, cells3: pick.cells3, windows: pick.windows, byName: pick.byName }; log('pick', JSON.stringify(result.pick));
     fs.writeFileSync(KEEP, pick.id + '\n');
     await page.goto(`https://${CM}/p/${pick.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     findF = await editorFrame(90000); if (!findF) throw new Error('find: picked world did not reopen');
+    if (pick.byName) await findF.evaluate(idsByName).catch(() => null);
     for (let i = 0; i < 10; i++) { const fl = await findF.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0, cuts: x.cuts?.length ?? 0 })); } catch { return []; } }).catch(() => []); findFilm = fl.find((y) => y.scene === pick.x.scene && y.shoot === pick.x.shoot) ?? null; if (findFilm) { findFilms = fl; break; } await sleep(2000); }
     if (!findFilm) throw new Error('find: picked shoot not listed after reopening');
     await findF.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
