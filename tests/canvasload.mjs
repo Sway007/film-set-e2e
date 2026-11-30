@@ -92,6 +92,30 @@ if (DIAG) {
   ctx.on('page', (p) => p.on('console', onConsole));
 }
 
+// Open the film set the way a person does: the card to the middle and a double-click (canvas-v2 may draw it on the GPU: then the node search).
+async function openFilmSet() {
+  const world = cmNodes.list.find((n) => n.type === 'cinemap-world'); const o = { world: !!world };
+  let pt = world ? await centreNode(page, world, cmNodes.all || cmNodes.list).catch(() => null) : null; o.centred = !!pt;
+  if (!pt && world) { const title = [world.data?.title, world.data?.label, world.data?.name, world.data?.cinemap?.name].find((v) => typeof v === 'string' && v.trim());
+    if (title) pt = await focusBySearch(page, title.trim().slice(0, 40)).catch(() => null); o.searched = !!pt; }
+  if (pt) { await page.mouse.dblclick(pt.x, pt.y); await sleep(3000); if (!(await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0))) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); o.enterButton = true; } } }
+  o.dialog = (await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0)) > 0; return o;
+}
+// Sway 11-30 (#11717 check): what the page shows about the locked CineMap preview (numbers and labels only).
+const lockedState = () => page.evaluate(() => {
+  const L = [...document.querySelectorAll('[data-testid="cinemap-world-preview-locked"]')];
+  const host = (src) => { try { return new URL(src, location.href).host; } catch { return '?'; } };
+  const ifr = [...document.querySelectorAll('iframe')].map((f) => host(f.src));
+  const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]');
+  const imgs = [...document.querySelectorAll('[data-testid^="cinemap-world"] img, .react-flow__node img')].filter((i) => /cinemap/.test(host(i.currentSrc || i.src)));
+  return { locked: L.length, variants: L.map((e) => e.dataset.variant || '?'), openLink: document.querySelectorAll('[data-testid="cinemap-world-preview-locked-open"]').length,
+    dialog: !!d, dialogIframes: d ? [...d.querySelectorAll('iframe')].map((f) => (/cinemap/.test(host(f.src)) ? 'cinemap' : /vercel\.com/.test(host(f.src)) ? 'vercel.com' : 'other')) : [],
+    vercelIframes: ifr.filter((h) => /vercel\.com$/.test(h)).length, cinemapIframes: ifr.filter((h) => /cinemap/.test(h) && !h.startsWith('tapnow-')).length,
+    loading3d: /Loading the 3D view|正在加载 3D/.test(d?.textContent || ''), refused: /refused to connect|拒绝了连接/.test(document.body.textContent || ''),
+    cinemapImgs: imgs.map((i) => (i.complete ? (i.naturalWidth ? 'ok' : 'broken') : 'loading')).join(',') };
+}).catch((e) => ({ error: e.message.slice(0, 80) }));
+const vercelFrames = () => page.frames().filter((f) => { try { return /vercel\.com$/.test(new URL(f.url()).host); } catch { return false; } }).length;
+
 try {
   if (process.env.CM_SHARE && !LOCKED) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
@@ -118,7 +142,7 @@ try {
     page.on('response', async (r) => { const k = kindOfUrl(r.url()); if (!k) return; let extra = '';
       if (k === 'copy' && r.status() < 300) { try { const b = await r.json(); const w = b?.world?.scene_id ?? b?.data?.world?.scene_id; if (w) cloneIds.copy.add(w); const c = b?.copy ?? b?.data?.copy; if (c) extra = ` copied=${!!c.copied} existed=${!!c.existed}`; } catch {} }
       if (k === 'worldGet' && r.status() === 404) ct.world404 = (ct.world404 || 0) + 1;
-      if (k === 'overview' && CANVAS && r.url().includes(CANVAS) && !ct.firstOverview) { try { const d = await r.json(); const ws = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.type === 'cinemap-world' && o.data?.cinemap) ws.push(o.data.cinemap.scene_id); Object.values(o).forEach(walk); } }; walk(d);
+      const cur = page.url().match(/\/(?:canvas|p)\/([0-9a-f-]{36})/)?.[1]; if (k === 'overview' && cur && r.url().includes(cur) && !ct.firstOverview) { try { const d = await r.json(); const ws = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.type === 'cinemap-world' && o.data?.cinemap) ws.push(o.data.cinemap.scene_id); Object.values(o).forEach(walk); } }; walk(d);
         ct.firstOverview = { at: ms(), worldCards: ws.length, atCopy: ws.filter((x) => cloneIds.copy.has(x)).length, atSource: ws.filter((x) => cloneIds.src.has(x)).length }; } catch {} }
       ev(`res ${r.request().method()} ${k} ${r.status()}${extra}`); });
     page.on('framenavigated', (f) => { if (f !== page.mainFrame()) return; try { const u = new URL(f.url()); ev(`nav ${u.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\/view\/[^/]+/, '/view/<share>').slice(0, 40)}`); } catch {} });
@@ -129,6 +153,15 @@ try {
     CANVAS = m[1];
     (await import('node:fs')).writeFileSync((await import('node:path')).join(OUT, 'cloned-canvas.txt'), CANVAS + '\n');
     result.clonedCanvas = CANVAS.slice(0, 8); log('cloned into canvas', CANVAS.slice(0, 8));
+  }
+  if (LOCKED) {
+    // a browser that has the FE preview's share but not CineMap's: drop every cookie of the CineMap preview host (only that host), then the FE share
+    const all = await ctx.cookies(); const cmc = all.filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain));
+    for (const c of cmc) await ctx.clearCookies({ name: c.name, domain: c.domain }).catch(() => {});
+    const left = (await ctx.cookies()).filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain)).length;
+    result.locked = { cmCookiesDropped: cmc.length, cmCookiesLeft: left, feJwt: all.some((c) => c.domain.replace(/^\./, '') === FE && c.name === '_vercel_jwt') };
+    if (process.env.VERCEL_SHARE) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
+    log('locked setup', JSON.stringify(result.locked));
   }
   // Sway 11-28: no sign-in by script. The window opens on the canvas; whoever is at the Mac signs in to Vercel and TapNow there
   // (up to 30 min, coming back to the canvas once signed in). Measuring starts once the canvas shows its nodes.
@@ -168,6 +201,76 @@ try {
     diagLog.calls.push(`${sec()}s --- reloaded; phase 2: opening the film set ---`); log('phase 1', JSON.stringify(p1));
   } else { log('canvas loaded, settling 25 s'); await sleep(25000); }
   if (!['clipwait', 'clipfetch'].includes(process.env.MODE)) await dismiss(page);
+  if (LOCKED) {
+    // Sway 11-30 (#11717 check): no CineMap cookie in this browser: the card and the opened view should say the preview is locked (no
+    // vercel.com frame); then the CineMap share link in another tab, back to the canvas tab (no reload): the cover / view should load.
+    const L = result.locked; let navs = 0; page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
+    const cmViewers = async () => { const out = []; for (const f of page.frames()) { let u; try { u = new URL(f.url()); } catch { continue; } if (!/^pr-\d+\.cinemap\.space$/.test(u.host)) continue;
+      out.push(await f.evaluate(() => (window.cmNode ? `cmNode:${String(window.cmNode.state).slice(0, 16)}` : `doc:${document.readyState}`)).catch(() => 'err')); } return out; };
+    L.onCanvas = await lockedState(); L.onCanvas.vercelFrames = vercelFrames(); await shot(page, 'l-canvas'); log('locked on canvas', JSON.stringify(L.onCanvas));
+    L.open = await openFilmSet(); await sleep(10000);
+    L.opened = await lockedState(); L.opened.vercelFrames = vercelFrames(); L.opened.viewers = await cmViewers(); await shot(page, 'l-opened'); log('locked opened', JSON.stringify({ open: L.open, ...L.opened }));
+    const p2 = await ctx.newPage(); await p2.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(5000);
+    L.cmJwtAfterShare = (await ctx.cookies()).some((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain) && c.name === '_vercel_jwt');
+    const navs0 = navs; const tb = Date.now(); await page.bringToFront(); L.back = []; L.clearedAt = null; L.cinemapFrameAt = null; L.coverOkAt = null;
+    while (Date.now() - tb < 90000) { const st = await lockedState(); const t = Math.round((Date.now() - tb) / 1000); const v = await cmViewers();
+      if (!st.locked && L.clearedAt === null) L.clearedAt = t; if ((st.dialogIframes || []).includes('cinemap') && L.cinemapFrameAt === null) L.cinemapFrameAt = t; if (/ok/.test(st.cinemapImgs || '') && L.coverOkAt === null) L.coverOkAt = t;
+      if (L.back.length < 30) L.back.push({ t, locked: st.locked, dialog: st.dialog, dialogIframes: st.dialogIframes, cinemapIframes: st.cinemapIframes, vercelIframes: st.vercelIframes, vercelFrames: vercelFrames(), imgs: st.cinemapImgs, viewers: v });
+      if (L.clearedAt !== null && L.cinemapFrameAt !== null && t - Math.max(L.clearedAt, L.cinemapFrameAt) > 15) break; await sleep(3000); }
+    L.reloadsAfterBack = navs - navs0; await shot(page, 'l-back');
+    log('locked back', JSON.stringify({ cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
+    throw Object.assign(new Error('locked done'), { done: true });
+  }
+  if (process.env.MODE === 'reshootwait') {
+    // Sway 11-30 (#11720 + #11727 + CineMap #2297 check): ONE reshoot, then the canvas left untouched (no mouse, no keys, no F): when the shot
+    // card shows up, when the clip render frame comes up, the render's messages (state, pct, phase, upload_pct, reason), the shot cards' clip
+    // state as the page shows them, and the clip render's `[clip-render] send <step> <pct>% <s>` lines (step, pct, seconds only).
+    const rw = (result.reshootwait = { msgs: [], sendSteps: [], clipRenderLines: 0, timeline: [], cards: [], gateway: [], nodeCalls: [], frameAt: null, goneAt: null, ends: null, firstNewNodeAt: null, firstUploadingAt: null, firstCardUploadingAt: null, pausedSeen: 0 });
+    await page.evaluate(() => { window.__clipMsgs = []; addEventListener('message', (e) => { const d = e.data; if (d && d.type === 'cinemap-clip-render' && window.__clipMsgs.length < 600) window.__clipMsgs.push({ at: Date.now(), state: String(d.state).slice(0, 12), pct: typeof d.pct === 'number' ? d.pct : null, phase: typeof d.phase === 'string' ? d.phase.slice(0, 12) : null, up: typeof d.upload_pct === 'number' ? d.upload_pct : null, reason: typeof d.reason === 'string' ? d.reason.slice(0, 20) : null }); }); });
+    let tS = null; const s = () => (tS ? Math.round((Date.now() - tS) / 1000) : -1);
+    const onCon = (m) => { const tx = m.text(); if (!/\[clip-render\]/.test(tx)) return; rw.clipRenderLines++; const q = /\bsend\s+([a-z_-]{1,16})\s+(-|\d{1,3})%\s+(\d+)s\b/.exec(tx); if (q && rw.sendSteps.length < 60) rw.sendSteps.push(`${s()}s send ${q[1]} ${q[2]}% ${q[3]}s`); };
+    page.on('console', onCon);
+    page.on('response', (r) => { if (!tS) return; const u = r.url(); const { host, path: p } = pathCut(u);
+      if (/agent-gateway/.test(u) && rw.gateway.length < 30 && r.request().method() !== 'GET') rw.gateway.push(`${s()}s ${r.status()} ${r.request().method()} ${p.replace(/^\/api\/agent-gateway(-stream)?\/v1/, '').slice(0, 60)}`);
+      else if (host === 'fe' && /\/nodes|overview|clips/.test(p) && rw.nodeCalls.length < 40) rw.nodeCalls.push(`${s()}s ${r.status()} ${r.request().method()} ${p.replace(/^\/api\/[^/]+/, '').slice(0, 70)}`); });
+    const cardsNow = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="cinemap-shot-clip"]')].map((e) => ({ state: e.getAttribute('data-cinemap-clip-state'), up: e.getAttribute('data-cinemap-clip-uploading') === 'true', label: /Uploading clip|上传/.test(e.textContent || '') ? 'uploading' : /Rendering|渲染/.test(e.textContent || '') ? 'rendering' : /paused|暂停|background|后台/i.test(e.textContent || '') ? 'paused' : '' }))).catch(() => []);
+    if (await page.getByText('Front desk', { exact: true }).nth(1).isVisible().catch(() => false)) { await page.mouse.click(631, 40); await sleep(1500); }
+    const nodes0 = await page.locator('.react-flow__node').count().catch(() => 0); rw.nodes0 = nodes0;
+    // the agent input: '/' first; a click on the canvas only when that does not focus it
+    await page.keyboard.press('/'); await sleep(1500);
+    const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}${a.getAttribute('contenteditable') ? '[ce]' : ''}` : null; });
+    rw.focus = await focused(); if (!/\[ce\]|textarea|input/.test(rw.focus || '')) { await page.mouse.click(700, 450); await page.keyboard.press('/'); await sleep(1500); rw.focus = `${await focused()} (after click)`; }
+    if (!/\[ce\]|textarea/.test(rw.focus || '')) throw new Error('reshootwait: the agent input did not take focus; nothing sent');
+    await page.keyboard.type(process.env.SENTENCE, { delay: 20 }); await sleep(500);
+    rw.typed = await page.evaluate(() => { const a = document.activeElement; return a ? (a.value ?? a.textContent ?? '').length : 0; });
+    await page.keyboard.press('Enter'); tS = Date.now(); await shot(page, 'rw-sent'); log('sent the reshoot sentence', JSON.stringify({ focus: rw.focus, typed: rw.typed }));
+    const WAIT_MS = Number(process.env.CYCLES || 25) * 60_000; let lastLen = 0, endAt = null, lastCards = '';
+    while (Date.now() - tS < WAIT_MS) {
+      const c = await census(); const n = c.byKind?.clipRender?.n || 0; const t = s();
+      if (n && rw.frameAt === null) { rw.frameAt = t; log('clip render frame up at', t, 's'); } if (!n && rw.frameAt !== null && rw.goneAt === null) { rw.goneAt = t; log('clip render frame gone at', t, 's'); }
+      if (rw.firstNewNodeAt === null && (c.nodes || 0) > nodes0) { rw.firstNewNodeAt = t; log('new node on the canvas at', t, 's'); }
+      const msgs = await page.evaluate(() => window.__clipMsgs || []).catch(() => []);
+      for (const m of msgs.slice(lastLen)) { const row = { t: Math.round((m.at - tS) / 1000), state: m.state, pct: m.pct, phase: m.phase, up: m.up, reason: m.reason }; const prev = rw.msgs[rw.msgs.length - 1];
+        if (m.state === 'paused') rw.pausedSeen++; if (m.phase === 'uploading' && rw.firstUploadingAt === null) { rw.firstUploadingAt = row.t; log('phase uploading at', row.t, 's'); }
+        if (!prev || prev.state !== row.state || prev.phase !== row.phase || (row.pct ?? 0) - (prev.pct ?? 0) >= 10 || (row.up ?? 0) - (prev.up ?? 0) >= 25) { if (rw.msgs.length < 120) rw.msgs.push(row); }
+        if (['done', 'failed'].includes(m.state) && !rw.ends) { rw.ends = { t: row.t, state: m.state }; endAt = Date.now(); log('clip', m.state, 'at', row.t, 's'); } }
+      lastLen = msgs.length;
+      const cards = await cardsNow(); const key = JSON.stringify(cards); if (key !== lastCards && rw.cards.length < 60) { rw.cards.push({ t, cards }); lastCards = key; }
+      if (cards.some((x) => x.up) && rw.firstCardUploadingAt === null) rw.firstCardUploadingAt = t;
+      if (rw.timeline.length < 300) rw.timeline.push({ t, frame: n, nodes: c.nodes });
+      if (endAt && Date.now() - endAt > 20000) break;
+      await sleep(3000);
+    }
+    log('reshootwait', JSON.stringify(rw));
+    await shot(page, 'rw-end');
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    const r1 = Date.now() + 120000; while (Date.now() < r1 && !(await page.locator('.react-flow__node').count().catch(() => 0))) await sleep(2000); await sleep(15000);
+    const cut = (v) => (typeof v === 'string' ? v.slice(0, 8) : v ?? null); const clean = (v) => (typeof v === 'string' ? v.replace(/https?:\/\/\S+/g, '<url>').slice(0, 200) : v ?? null);
+    result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap; const clip = c.clip || null;
+      return { type: n.type, role: c.role ?? (n.type === 'cinemap-world' ? 'world' : null), status: c.status ?? null, hasSrc: !!n.data.src, clip: clip ? { state: clip.state, code: clip.code ?? null, reason: clean(clip.reason), pct: clip.pct ?? null, attempts: clip.attempts ?? null } : null }; });
+    log('cinemap nodes after reload', JSON.stringify(result.cinemapNodes)); void cut;
+    throw Object.assign(new Error('reshootwait done'), { done: true });
+  }
   if (DIAG) {
     // Watch the film set cards for up to PLAY_SECONDS (default 20 → at least 120 s here) and print what they show, then the logs.
     const cards = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
@@ -332,4 +435,4 @@ try {
   result.cinemapHidden = await sample('3-cinemap-hidden');
   await page.evaluate(() => { for (const f of document.querySelectorAll('iframe[data-cl-hid]')) { f.style.display = f.dataset.clHid; delete f.dataset.clHid; } }).catch(() => {});
 } catch (e) { if (e?.done) { log('done'); } else { result.error = String(e?.message || e); log('ERROR', result.error); await shot(page, 'error'); } }
-finally { save(); await ctx.close(); }
+finally { if (result.cloneTrace) log('cloneTrace', JSON.stringify(result.cloneTrace)); save(); await ctx.close(); }
