@@ -184,28 +184,34 @@ try {
 
   // Candidates: the world kept from an earlier run first, then the newest worlds.
   let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {}
-  const ids = [...new Set([...(kept && L.rows.some((r) => r.id === kept) ? [kept] : []), ...L.rows.map((r) => r.id)])].slice(0, 10);
-  let F = null, films = [], chosen = null; result.tried = [];
+  const ids = [...new Set([...(kept && L.rows.some((r) => r.id === kept) ? [kept] : []), ...L.rows.map((r) => r.id)])].slice(0, 20);
+  let F = null, films = [], chosen = null, film = null; result.tried = [];
   for (const [k, id] of ids.entries()) {
     await page.goto(`https://${CM}/p/${id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     F = await editorFrame(90000);
     if (!F) { result.tried.push({ k, editor: false }); log('candidate', k, 'no editor'); continue; }
     let fl = [];
-    for (let i = 0; i < 20; i++) { fl = await F.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0, current: !!x.current, cuts: x.cuts?.length ?? 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
+    for (let i = 0; i < 10; i++) { fl = await F.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0, current: !!x.current, cuts: x.cuts?.length ?? 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
     result.tried.push({ k, editor: true, films: fl.length, T: fl.map((x) => +x.T.toFixed(1)) });
     log('candidate', k, 'films', fl.length, JSON.stringify(fl.map((x) => +x.T.toFixed(1))));
-    const ok = fl.filter((x) => x.T >= 1.5);
-    if (ok.length) { films = ok; chosen = id; break; }
+    const ok = fl.filter((x) => x.T >= 1.5).sort((a, b) => Number(b.current) - Number(a.current));
+    if (!ok.length) continue;
+    // a short test export (6 frames) per shoot: the first one that really loads and draws is the one measured
+    await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
+    await sleep(5000);
+    for (const [j, x] of ok.entries()) {
+      const t = await F.evaluate(async (x) => { try { const o = await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1: 0.25 }); return { ok: true, frames: o?.frames ?? null }; } catch (e) { return { ok: false, code: e?.code ?? null }; } }, x).catch((e) => ({ ok: false, code: 'eval' }));
+      log('candidate', k, 'shoot', j, JSON.stringify(t));
+      result.tried.at(-1)[`test${j}`] = t.ok ? 'ok' : t.code;
+      if (t.ok) { films = ok; film = x; chosen = id; break; }
+    }
+    if (chosen) break;
   }
-  if (!chosen) throw new Error('no world with a director shoot among the newest worlds');
+  if (!chosen) throw new Error('no world with a director shoot that exports among the newest worlds');
   fs.writeFileSync(KEEP, chosen + '\n');
-  // the shoot: the current one of its scene if there is one, else the first
-  const film = films.find((x) => x.current) ?? films[0];
   const t0 = 0, t1 = Math.min(film.T, SPAN);
   result.shot = { T: +film.T.toFixed(2), t0, t1, cuts: film.cuts, filmsInWorld: films.length };
-  // let the world settle (models, shoot loaded)
-  await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
-  await sleep(8000); await dismiss(page);
+  await sleep(3000); await dismiss(page);
   result.inst = await F.evaluate(instrument); log('instrument', JSON.stringify(result.inst));
   result.env = await F.evaluate(() => ({ dpr: devicePixelRatio, w: innerWidth, h: innerHeight, renderer: window.__workshop.renderer.isWebGPURenderer ? 'webgpu' : 'webgl', director: window.__director.mode, split: window.__director.split }));
   log('env', JSON.stringify(result.env), 'shot', JSON.stringify(result.shot));
@@ -235,7 +241,7 @@ try {
     }
     runs[v] = { switch: sw, export: { ...r, err: r.err ? scrub(r.err) : undefined }, ...summarise(frames, cells ?? [...Array(72).keys()].map((k) => k + 72)) };
     log('variant', v, JSON.stringify({ export: runs[v].export, whole: runs[v].whole, region: runs[v].region, ev_rafs: runs[v].ev_rafs, ev_smExport: runs[v].ev_smExport, ev_smMain: runs[v].ev_smMain }));
-    log('variant', v, 'stats', JSON.stringify(runs[v].stats).slice(0, 6000));
+    log('variant', v, 'stats', (JSON.stringify(runs[v].stats) ?? 'none').slice(0, 6000));
     log('variant', v, 'first12', JSON.stringify(runs[v].first12));
     await sleep(3000);
   }
