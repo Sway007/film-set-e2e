@@ -179,6 +179,9 @@ try {
     const left = (await ctx.cookies()).filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain)).length;
     result.locked = { control: keep, cmCookiesDropped: keep ? 0 : cmc.length, cmCookiesLeft: left, feJwt: all.some((c) => c.domain.replace(/^\./, '') === FE && c.name === '_vercel_jwt') };
     if (process.env.VERCEL_SHARE && !result.locked.feJwt) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
+    { const tn = Date.now(); const cmNet = (result.cmNet = []); const lab = (u) => { try { const x = new URL(u); return /^pr-\d+\.cinemap\.space$/.test(x.host) ? 'cm' : x.host.endsWith('vercel.com') ? 'vercel.com' : null; } catch { return null; } };
+      page.on('response', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 40) return; const loc = r.headers()['location']; let lh = null; try { lh = loc ? (lab(new URL(loc, r.url()).href) || 'other') : null; } catch {} cmNet.push(`${Math.round((Date.now() - tn) / 1000)}s ${h} ${r.request().resourceType()} ${new URL(r.url()).pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').slice(0, 30)} ${r.status()}${lh ? ' -> ' + lh : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`); });
+      page.on('requestfailed', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 40) return; cmNet.push(`${Math.round((Date.now() - tn) / 1000)}s ${h} ${r.request?.()?.resourceType?.() ?? r.resourceType()} ${new URL(r.url()).pathname.slice(0, 30)} FAILED ${scrub(r.failure()?.errorText).slice(0, 40)}`); }); }
     log('locked setup', JSON.stringify(result.locked));
   }
   // Sway 11-28: no sign-in by script. The window opens on the canvas; whoever is at the Mac signs in to Vercel and TapNow there
@@ -228,21 +231,24 @@ try {
   if (LOCKED) {
     // Sway 11-30 (#11717 check): no CineMap cookie in this browser: the card and the opened view should say the preview is locked (no
     // vercel.com frame); then the CineMap share link in another tab, back to the canvas tab (no reload): the cover / view should load.
-    const L = result.locked; let navs = 0; page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
+    const L = result.locked; let navs = 0;
+    const frameHosts = () => page.frames().filter((f) => f !== page.mainFrame()).map((f) => { try { const u = new URL(f.url()); return u.protocol === 'https:' ? (/^pr-\d+\.cinemap\.space$/.test(u.host) ? 'cm' : u.host.endsWith('vercel.com') ? 'vercel.com' : u.host === FE ? 'fe' : 'other') : u.protocol.replace(':', ''); } catch { return '?'; } });
+    L.frameHostsAtStart = frameHosts();
+    L.cmNet = []; page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
     const cmViewers = async () => { const out = []; for (const f of page.frames()) { let u; try { u = new URL(f.url()); } catch { continue; } if (!/^pr-\d+\.cinemap\.space$/.test(u.host)) continue;
       out.push(await f.evaluate(() => (window.cmNode ? `cmNode:${String(window.cmNode.state).slice(0, 16)}` : `doc:${document.readyState}`)).catch(() => 'err')); } return out; };
     L.onCanvas = await lockedState(); L.onCanvas.vercelFrames = vercelFrames(); await shot(page, 'l-canvas'); log('locked on canvas', JSON.stringify(L.onCanvas));
     L.open = await openFilmSet(); await sleep(10000);
-    L.opened = await lockedState(); L.opened.vercelFrames = vercelFrames(); L.opened.viewers = await cmViewers(); await shot(page, 'l-opened'); log('locked opened', JSON.stringify({ open: L.open, ...L.opened }));
+    L.opened = await lockedState(); L.opened.vercelFrames = vercelFrames(); L.opened.frameHosts = frameHosts(); log('cm net so far', JSON.stringify(result.cmNet)); L.opened.viewers = await cmViewers(); await shot(page, 'l-opened'); log('locked opened', JSON.stringify({ open: L.open, ...L.opened }));
     const p2 = await ctx.newPage(); await p2.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(5000);
     L.cmJwtAfterShare = (await ctx.cookies()).some((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain) && c.name === '_vercel_jwt');
     const navs0 = navs; const tb = Date.now(); await page.bringToFront(); L.back = []; L.clearedAt = null; L.cinemapFrameAt = null; L.coverOkAt = null;
     while (Date.now() - tb < 90000) { const st = await lockedState(); const t = Math.round((Date.now() - tb) / 1000); const v = await cmViewers();
       if (!st.locked && L.clearedAt === null) L.clearedAt = t; if ((st.dialogIframes || []).includes('cinemap') && L.cinemapFrameAt === null) L.cinemapFrameAt = t; if (/ok/.test(st.cinemapImgs || '') && L.coverOkAt === null) L.coverOkAt = t;
-      if (L.back.length < 30) L.back.push({ t, locked: st.locked, dialog: st.dialog, dialogIframes: st.dialogIframes, cinemapIframes: st.cinemapIframes, vercelIframes: st.vercelIframes, vercelFrames: vercelFrames(), imgs: st.cinemapImgs, viewers: v });
+      if (L.back.length < 30) L.back.push({ t, locked: st.locked, dialog: st.dialog, dialogIframes: st.dialogIframes, cinemapIframes: st.cinemapIframes, vercelIframes: st.vercelIframes, vercelFrames: vercelFrames(), imgs: st.cinemapImgs, viewers: v, frames: frameHosts() });
       if (L.clearedAt !== null && L.cinemapFrameAt !== null && t - Math.max(L.clearedAt, L.cinemapFrameAt) > 15) break; await sleep(3000); }
     L.reloadsAfterBack = navs - navs0; await shot(page, 'l-back');
-    log('locked back', JSON.stringify({ cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
+    log('cm net', JSON.stringify(result.cmNet)); log('locked back', JSON.stringify({ cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
     throw Object.assign(new Error('locked done'), { done: true });
   }
   if (process.env.MODE === 'reshootwait') {
