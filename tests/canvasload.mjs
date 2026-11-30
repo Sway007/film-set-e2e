@@ -205,11 +205,15 @@ try {
     // Sway 11-30 (Lark 4.4 flicker check): the delivered shot clips of the canvas's shot cards (data.src as the overview answers it), saved
     // on this Mac as clip-<i>.mp4 for the workflow to encrypt with the one-time video_key. Prints only index, render id prefix, bytes, status.
     const fs = await import('node:fs'), path = await import('node:path');
-    const shots = cmNodes.list.filter((n) => n.data?.cinemap?.role === 'shot' && typeof n.data?.src === 'string' && /^https:/.test(n.data.src)).slice(0, 6);
+    // video nodes of the overview answer with an https src (data.src / url / video_url), else the page's <video> sources
+    const srcOf = (d) => [d?.src, d?.url, d?.video_url, d?.videoUrl].find((v) => typeof v === 'string' && /^https:/.test(v));
+    let shots = (cmNodes.all || []).filter((n) => /video/i.test(n.type) && srcOf(n.data)).map((n) => ({ src: srcOf(n.data), node: String(n.id || '').slice(0, 8), render: typeof n.data?.cinemap?.render_id === 'string' ? n.data.cinemap.render_id.slice(0, 8) : null, cinemap: !!n.data?.cinemap, from: 'node' }));
+    if (!shots.length) shots = (await page.evaluate(() => [...document.querySelectorAll('video')].map((v) => v.currentSrc || v.src).filter((u) => /^https:/.test(u))).catch(() => [])).map((src) => ({ src, node: null, render: null, cinemap: null, from: 'dom' }));
+    shots = [...new Map(shots.map((x) => [x.src, x])).values()].slice(0, 6);
     result.clipfetch = [];
     for (const [i, n] of shots.entries()) {
-      const row = { i, render: typeof n.data.cinemap.render_id === 'string' ? n.data.cinemap.render_id.slice(0, 8) : null, node: String(n.id || n.node_id || '').slice(0, 8) };
-      try { const r = await fetch(n.data.src); row.status = r.status; if (r.ok) { const b = Buffer.from(await r.arrayBuffer()); row.bytes = b.length; fs.writeFileSync(path.join(OUT, `clip-${i}.mp4`), b); } } catch (e) { row.error = String(e?.message).slice(0, 60); }
+      const row = { i, render: n.render, node: n.node, cinemap: n.cinemap, from: n.from };
+      try { const r = await fetch(n.src); row.status = r.status; if (r.ok) { const b = Buffer.from(await r.arrayBuffer()); row.bytes = b.length; fs.writeFileSync(path.join(OUT, `clip-${i}.mp4`), b); } } catch (e) { row.error = String(e?.message).slice(0, 60); }
       result.clipfetch.push(row);
     }
     log('clipfetch', JSON.stringify(result.clipfetch));
