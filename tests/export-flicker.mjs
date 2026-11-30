@@ -252,7 +252,7 @@ try {
         // 4.4 copies: an old saved script (no ids) whose 'oNN' literals this page's id table maps to other objects, so the name fallback
         // (pair.js loadPair) collides with an object another S.prop already took ("已经登记成"). White-box only: make this page's id table
         // answer nothing for the load, so every literal goes through the by-name fallback, and try once more.
-        if (!r.ok && r.code === 'LOAD_FAILED' && /已经登记成/.test(r.msg ?? '')) { await Fs.evaluate(idsByName).catch(() => null); byName = true; dirLines.push('-- retry with ids by name --'); r = await exp1(); }
+        if (!r.ok && r.code === 'LOAD_FAILED' && /已经登记成/.test(r.msg ?? '')) { const ib = await Fs.evaluate(idsByName).catch(() => ['eval']); byName = true; dirLines.push(`-- retry with ids by name ${(ib ?? []).join(',')} --`); r = await exp1(); }
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
