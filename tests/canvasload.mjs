@@ -162,6 +162,12 @@ try {
     await sleep(1500); ct.bffEnvAfterClone = await bffCookie();
   }
   if (LOCKED) {
+    const waitCalls = (result.waitCalls = []); const tw = Date.now();
+    page.on('response', async (r) => { const { host, path: p } = pathCut(r.url()); if (waitCalls.length >= 60 || r.request().resourceType() === 'image') return; const api = host === 'fe' && /^\/api\//.test(p);
+      if (!api || (r.status() < 400 && !/overview|\/nodes|access|join|canvases\/<id>$/.test(p))) return; let extra = '';
+      if (/overview/.test(p) && r.status() < 300) { try { const d = await r.json(); let n = 0; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.id && o.type && o.position) n++; Object.values(o).forEach(walk); } }; walk(d); extra = ` nodes=${n}`; } catch {} }
+      if (r.status() >= 400) { try { const b = await r.json(); const c = b?.code ?? b?.error?.code; if (c != null) extra = ` code=${String(c).slice(0, 30)}`; } catch {} }
+      waitCalls.push(`${Math.round((Date.now() - tw) / 1000)}s ${r.request().method()} ${p.slice(0, 70)} ${r.status()}${extra}`); });
     // a browser that has the FE preview's share but not CineMap's: drop every cookie of the CineMap preview host (only that host), then the FE share
     const all = await ctx.cookies(); const cmc = all.filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain));
     for (const c of cmc) await ctx.clearCookies({ name: c.name, domain: c.domain }).catch(() => {});
@@ -181,7 +187,7 @@ try {
     if (Date.now() - lastWhere > 45000) { lastWhere = Date.now(); const w = await page.evaluate(() => { const b = document.body?.innerText || ''; return { ready: document.readyState, iframes: document.querySelectorAll('iframe').length, nodes: document.querySelectorAll('.react-flow__node').length, canvasEls: document.querySelectorAll('canvas').length, textLen: b.length,
         signIn: /log ?in|sign ?in|登录|注册/i.test(b), vercel: /vercel/i.test(b), notFound: /404|not found|找不到|不存在/i.test(b), noAccess: /no access|permission|无权|没有权限|request access|申请/i.test(b), loading: /loading|加载中/i.test(b), testids: [...new Set([...document.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')))].slice(0, 25) }; }).catch((e) => ({ error: e.message.slice(0, 60) }));
       let where = '?'; try { const u = new URL(page.url()); where = `${hostLabel(u.host)}${u.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').slice(0, 40)}`; } catch {}
-      log('waiting for the canvas', where, JSON.stringify(w)); if (LOCKED) await shot(page, `l-wait-${Math.round((Date.now() - deadline) / 1000)}`); }
+      log('waiting for the canvas', where, JSON.stringify(w)); if (result.waitCalls) log('canvas calls', JSON.stringify(result.waitCalls.slice(-25))); if (LOCKED) await shot(page, `l-wait-${Math.round((Date.now() - deadline) / 1000)}`); }
     const onCanvas = (() => { try { const u = new URL(page.url()); return u.host === FE && u.pathname.includes(`/p/${CANVAS}`); } catch { return false; } })();
     const nodes = onCanvas ? await page.locator('.react-flow__node').count().catch(() => 0) : 0;
     if (nodes > 0) { ready = true; break; }
