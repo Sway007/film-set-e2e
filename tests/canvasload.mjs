@@ -217,6 +217,9 @@ try {
       result.clipfetch.push(row);
     }
     log('clipfetch', JSON.stringify(result.clipfetch));
+    // Lark 4.4: the 3-frame-period flicker check of each fetched clip (tests/flicker3.mjs, numbers only)
+    { const { analyse, findFfmpeg } = await import('./flicker3.mjs'); let ff = null; try { ff = findFfmpeg(); } catch (e) { log('no ffmpeg', String(e?.message).slice(0, 80)); }
+      if (ff) for (const row of result.clipfetch) { if (!row.bytes) continue; try { row.flicker = analyse(path.join(OUT, `clip-${row.i}.mp4`), ff); log(`flicker3 clip-${row.i}`, JSON.stringify(row.flicker)); } catch (e) { log('flicker3 failed', String(e?.message).slice(0, 120)); } } }
     // the clips' links, AES-256-GCM sealed with sha256(video_key) (masked one-time input): base64(iv 12 | ciphertext | tag 16)
     if (process.env.VIDEO_KEY && shots.length) { const c = await import('node:crypto'); const k = c.createHash('sha256').update(process.env.VIDEO_KEY).digest(); const iv = c.randomBytes(12); const ci = c.createCipheriv('aes-256-gcm', k, iv);
       const ct = Buffer.concat([ci.update(JSON.stringify(shots.map((x) => x.src))), ci.final()]); log('sealed links', Buffer.concat([iv, ct, ci.getAuthTag()]).toString('base64')); }
