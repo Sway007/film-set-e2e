@@ -183,6 +183,31 @@ try {
   if (L.status !== 200 || !L.rows.length) throw new Error(`no CineMap world list (status ${L.status})`);
 
   // Candidates: the world kept from an earlier run first, then the newest worlds.
+  if (process.env.MODE === 'scan') {
+    // Every listed world, every director shoot (up to 4): a 2 s export as is, the strongest period-3 cell of the 16 x 9 grid.
+    result.scan = [];
+    for (const [k, row] of L.rows.entries()) {
+      await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+      const Fs = await editorFrame(60000); if (!Fs) { result.scan.push({ k, editor: false }); continue; }
+      let fl = [];
+      for (let i = 0; i < 6; i++) { fl = await Fs.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
+      if (!fl.length) { result.scan.push({ k, films: 0 }); log('scan', k, 'films 0'); continue; }
+      await Fs.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
+      await sleep(4000);
+      const inst = await Fs.evaluate(instrument).catch((e) => String(e?.message).slice(0, 60));
+      for (const [j, x] of fl.slice(0, 4).entries()) {
+        const r = await Fs.evaluate(async ({ x, t1 }) => { const X = window.__xf; X.frames = []; X.on = true; X.reset(); try { await window.__director.exportShoot({ scene: x.scene, shoot: x.shoot, t0: 0, t1 }); return { ok: true }; } catch (e) { return { ok: false, code: e?.code ?? 'err' }; } finally { X.on = false; } }, { x, t1: Math.min(x.T, 2) }).catch(() => ({ ok: false, code: 'eval' }));
+        const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
+        let best = null;
+        if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
+        const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, frames: frames.length, interior: frames[0]?.interior ?? null, ...(best ?? {}) };
+        result.scan.push(e); log('scan', JSON.stringify(e));
+        if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
+      }
+      void inst;
+    }
+    throw Object.assign(new Error('scan done'), { done: true });
+  }
   let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {}
   const ids = [...new Set([...(kept && L.rows.some((r) => r.id === kept) ? [kept] : []), ...L.rows.map((r) => r.id)])].slice(0, 20);
   let F = null, films = [], chosen = null, film = null; result.tried = [];
@@ -249,5 +274,5 @@ try {
   result.runs = runs;
   result.errs = await F.evaluate(() => window.__xf.errs).catch(() => null);
   await shot(page, 'end');
-} catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); await shot(page, 'error'); }
+} catch (e) { if (e?.done) log('done'); else { result.error = scrub(e?.message || e); log('ERROR', result.error); await shot(page, 'error'); } }
 finally { result.pageErrors = consoleErr; save(); await ctx.close(); }
