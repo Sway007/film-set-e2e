@@ -145,6 +145,24 @@ jobs:
           RUN_TAG: run-${{ github.run_number }}-${{ inputs.test }}-${{ inputs.browser }}
         # caffeinate keeps the Mac's display awake: a sleeping display makes the canvas tab hidden, and hidden tabs stop rendering clips
         run: caffeinate -dis node tests/${{ inputs.test }}.mjs
+      # canvasload clipfetch only: the fetched shot clips leave this Mac encrypted (one-time key, masked input), kept one day
+      - name: Encrypt shot clips
+        if: ${{ always() && inputs.test == 'canvasload' && inputs.mode == 'clipfetch' && inputs.video_key != '' }}
+        env:
+          KEY: ${{ inputs.video_key }}
+          RUN_TAG: run-${{ github.run_number }}-${{ inputs.test }}-${{ inputs.browser }}
+        run: |
+          d="$HOME/.film-set-e2e/results/$RUN_TAG"
+          ls "$d"/clip-*.mp4 >/dev/null 2>&1 || { echo "no clips"; exit 0; }
+          mkdir -p "$RUNNER_TEMP/cl" && tar -C "$d" -cf - $(cd "$d" && ls clip-*.mp4) | openssl enc -aes-256-cbc -pbkdf2 -salt -out "$RUNNER_TEMP/cl/clips.bin" -pass env:KEY
+          ls -l "$RUNNER_TEMP/cl"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.test == 'canvasload' && inputs.mode == 'clipfetch' && inputs.video_key != '' }}
+        with:
+          name: clips-encrypted
+          path: ${{ runner.temp }}/cl/clips.bin
+          retention-days: 1
+          if-no-files-found: ignore
       # demo only: the highlight video leaves this Mac encrypted (a one-time key passed as a masked input), kept one day
       - name: Encrypt highlight video
         if: ${{ always() && inputs.test == 'demo' && inputs.video_key != '' }}

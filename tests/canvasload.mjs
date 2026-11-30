@@ -94,7 +94,7 @@ try {
   if (process.env.CM_SHARE) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
-  if (SHARE_URL && ['reshoot', 'clipwait'].includes(process.env.MODE) && !CANVAS) {
+  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
@@ -151,7 +151,7 @@ try {
     p1.directorLines = JSON.parse(JSON.stringify(directorLines));
     diagLog.calls.push(`${sec()}s --- reloaded; phase 2: opening the film set ---`); log('phase 1', JSON.stringify(p1));
   } else { log('canvas loaded, settling 25 s'); await sleep(25000); }
-  if (process.env.MODE !== 'clipwait') await dismiss(page);
+  if (!['clipwait', 'clipfetch'].includes(process.env.MODE)) await dismiss(page);
   if (DIAG) {
     // Watch the film set cards for up to PLAY_SECONDS (default 20 → at least 120 s here) and print what they show, then the logs.
     const cards = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
@@ -200,6 +200,20 @@ try {
     Object.assign(result, { calls: diagLog.calls, failed: diagLog.failed, console: diagLog.console, pageErrors: diagLog.pageErrors, images: diagLog.images, directorLines });
     await shot(page, 'diag');
     throw Object.assign(new Error('diag done'), { done: true });
+  }
+  if (process.env.MODE === 'clipfetch') {
+    // Sway 11-30 (Lark 4.4 flicker check): the delivered shot clips of the canvas's shot cards (data.src as the overview answers it), saved
+    // on this Mac as clip-<i>.mp4 for the workflow to encrypt with the one-time video_key. Prints only index, render id prefix, bytes, status.
+    const fs = await import('node:fs'), path = await import('node:path');
+    const shots = cmNodes.list.filter((n) => n.data?.cinemap?.role === 'shot' && typeof n.data?.src === 'string' && /^https:/.test(n.data.src)).slice(0, 6);
+    result.clipfetch = [];
+    for (const [i, n] of shots.entries()) {
+      const row = { i, render: typeof n.data.cinemap.render_id === 'string' ? n.data.cinemap.render_id.slice(0, 8) : null, node: String(n.id || n.node_id || '').slice(0, 8) };
+      try { const r = await fetch(n.data.src); row.status = r.status; if (r.ok) { const b = Buffer.from(await r.arrayBuffer()); row.bytes = b.length; fs.writeFileSync(path.join(OUT, `clip-${i}.mp4`), b); } } catch (e) { row.error = String(e?.message).slice(0, 60); }
+      result.clipfetch.push(row);
+    }
+    log('clipfetch', JSON.stringify(result.clipfetch));
+    throw Object.assign(new Error('clipfetch done'), { done: true });
   }
   if (process.env.MODE === 'clipwait') {
     // Sway 11-30 (4.1 clip check): the canvas left untouched (no mouse, no keys, no popup dismissing) while a shot card waits for its clip:
