@@ -1,4 +1,5 @@
 // Sway 11-30 (CM-1025, 「严重闪屏问题」 re-test of the fix in the FE preview): while a film set builds on a busy canvas, do DOM
+// 11-30 (FE ff6678d7): the hand-off runs twice, while it builds and in the linger / recording phase after done; then the card is watched until its new picture / turn video is in (or 200 s).
 // layers still flash black, is the card's 3D viewer throttled when the canvas is still, does the viewer survive the card <->
 // page stand-in hand-off without a reload, and what do Chrome's GPU / renderer processes cost now.
 //
@@ -45,6 +46,8 @@ await ctx.addInitScript(() => {
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { c.long++; c.longMs += e.duration; } }).observe({ type: 'longtask', buffered: true }); } catch {}
   // Inline style writes (the shimmer text) in the top page only.
   if (window === window.top) {
+    // The node viewer's `media` word (recording / done) and which links it named (key names only).
+    c.media = []; window.addEventListener('message', (e) => { const d = e.data; if (d && d.ns === 'cinemap.node.v1' && d.type === 'media' && c.media.length < 40) c.media.push({ t: Math.round(performance.now()), state: String(d.payload?.state ?? '').slice(0, 20), keys: Object.keys(d.payload || {}).filter((k) => k !== 'state' && d.payload[k]).join('+') }); });
     const start = () => new MutationObserver((l) => { c.styleWrites += l.length; }).observe(document.documentElement, { attributes: true, attributeFilter: ['style'], subtree: true });
     if (document.documentElement) start(); else addEventListener('DOMContentLoaded', start);
   }
@@ -66,6 +69,22 @@ const viewerState = () => page.evaluate(() => {
   const bv = document.querySelector('[data-testid="cinemap-world-build-viewer"]');
   return { frames: out, standIns: document.querySelectorAll('[data-testid="cinemap-build-stand-in"]').length, shown: bv?.getAttribute('data-shown') ?? null, reloading: bv?.hasAttribute('data-reloading') ?? null, tagsEver: window.__fbTag };
 }).catch((e) => ({ error: scrub(e.message) }));
+
+/** The new card (found once through its build viewer): its picture, turn video, viewer and veil; links become indexes. */
+const cardState = () => page.evaluate(() => {
+  const bv0 = document.querySelector('[data-testid="cinemap-world-build-viewer"]');
+  const n0 = bv0?.closest('.react-flow__node'); if (n0 && !window.__fbNode) window.__fbNode = n0.getAttribute('data-id');
+  const node = window.__fbNode ? document.querySelector(`.react-flow__node[data-id="${CSS.escape(window.__fbNode)}"]`) : null;
+  window.__fbSrc ||= {}; const idx = (u) => { if (!u) return null; const k = u.split('?')[0]; if (!(k in window.__fbSrc)) window.__fbSrc[k] = Object.keys(window.__fbSrc).length + 1; return window.__fbSrc[k]; };
+  if (!node) return { node: false, media: (window.__fb?.media || []).length };
+  const cover = node.querySelector('img[data-testid="cinemap-world-cover"]'); const vid = node.querySelector('video[data-testid="cinemap-world-turntable-video"], [data-testid="cinemap-world-turntable-video"]');
+  const bv = node.querySelector('[data-testid="cinemap-world-build-viewer"]'); const fr = node.querySelector('iframe[data-testid="cinemap-world-build-viewer-frame"]');
+  return { node: true, cover: cover ? idx(cover.currentSrc || cover.src) : (node.querySelector('[data-testid="cinemap-world-cover"][data-placeholder]') ? 'ph' : null), coverLoaded: cover ? cover.complete && cover.naturalWidth > 0 : null,
+    coverLoading: !!node.querySelector('[data-testid="cinemap-world-cover-loading"]'), turnGrid: !!node.querySelector('[data-testid="cinemap-world-turntable"]'),
+    video: vid ? idx(vid.currentSrc || vid.src || vid.querySelector('source')?.src) : null, videoReady: vid && vid.readyState != null ? vid.readyState : null, videoPlaying: vid && vid.paused != null ? !vid.paused : null,
+    viewer: !!bv, shown: bv?.getAttribute('data-shown') ?? null, frameOpacity: fr ? Number(getComputedStyle(fr).opacity) : null, media: (window.__fb?.media || []).length };
+}).catch((e) => ({ error: scrub(e.message) }));
+const mediaLog = () => page.evaluate(() => (window.__fb?.media || []).map((m) => `${(m.t / 1000).toFixed(0)}s:${m.state}:${m.keys}`)).catch(() => []);
 
 /** The build viewer's own document (through the element, so it is the frame now in the card or stand-in). */
 async function viewerFrame() {
@@ -226,31 +245,59 @@ try {
   if (vs?.shown !== 'true') throw new Error('build viewer never shown');
   await sleep(5000);
   await fit();
-  // Hand-off: the card far off the window (React Flow unmounts it; the stand-in takes the frame) and back.
-  result.handoff = [];
-  for (let c = 0; c < CYCLES; c++) {
-    const before = await viewerState(); const vf = await viewerFrame(); const d0 = vf ? await readDoc(vf) : null; const n0 = { ...navs };
+  const jobDone = () => states.some((x) => /job\/(done|succeeded|completed|success)/i.test(x)) || /(^|\/)(done|succeeded|completed)(\/|$)/i.test(last.replace(/^world.*/, ''));
+  // Hand-off: the card far off the window (~10 s), back, then 30 s of samples.
+  async function handoff(label) {
+    const before = await viewerState(); const vf = await viewerFrame(); const d0 = vf ? await readDoc(vf) : null; const n0 = { ...navs }; const card0 = await cardState();
+    log('handoff start', label, 'job', last, 'stop', await stopCount(), JSON.stringify(card0));
     const p = await pane(); await page.mouse.move(p.x, p.y);
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(1500, 0); await sleep(150); }
-    const away = []; for (let i = 0; i < 6; i++) { await sleep(1500); const s = await viewerState(); away.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(',') + `|si${s.standIns}|${last}|stop${await stopCount()}`); }
+    const away = []; for (let i = 0; i < 5; i++) { await sleep(1500); const s = await viewerState(); away.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(',') + `|si${s.standIns}|${last}|stop${await stopCount()}`); }
     const awayFrame = await viewerFrame(); const dAway = awayFrame ? await readDoc(awayFrame) : null;
     await sleep(3000); const dAway2 = awayFrame ? await readDoc(awayFrame) : null;
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(-1500, 0); await sleep(150); }
     await fit();
-    const back = []; for (let i = 0; i < 5; i++) { await sleep(1500); const s = await viewerState(); back.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}:${f.opacity}`).join(',') + `|si${s.standIns}|shown:${s.shown}|rl:${s.reloading}`); }
-    const vf2 = await viewerFrame(); const d1 = vf2 ? await readDoc(vf2) : null;
+    const vb = await viewerFrame(); const dB0 = vb ? await readDoc(vb) : null; const tB = Date.now();
+    const back = []; const p0 = procs();
+    for (let i = 0; i < 20; i++) { await sleep(1500); const s = await viewerState(); const cs = await cardState(); back.push(s.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}:${f.opacity}`).join(',') + `|si${s.standIns}|shown:${s.shown}|rl:${s.reloading}|cov:${cs.cover}|vid:${cs.video}|m${cs.media}`); }
+    const p1 = procs();
+    const vf2 = await viewerFrame(); const d1 = vf2 ? await readDoc(vf2) : null; const backSecs = (Date.now() - tB) / 1000;
     const navDelta = Object.fromEntries(Object.keys({ ...n0, ...navs }).map((k) => [k, (navs[k] || 0) - (n0[k] || 0)]));
-    const h = { before: before.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(','), away, back, sameViewerDocument: d0 && d1 ? d0.origin === d1.origin : null, awayDocSame: d0 && dAway ? d0.origin === dAway.origin : null,
-      awayDrawnFps: dAway && dAway2 ? +((dAway2.drawFrames - dAway.drawFrames) / 3).toFixed(1) : null, frameNavigations: navDelta };
-    result.handoff.push(h); log('handoff', c, JSON.stringify(h));
+    const after = await viewerState();
+    const h = { label, jobAtStart: before && last, before: before.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(','), after: after.frames?.map((f) => `${f.tag}:${f.where}:${f.loads}`).join(','), away, back,
+      sameViewerDocument: d0 && d1 ? d0.origin === d1.origin : null, awayDocSame: d0 && dAway ? d0.origin === dAway.origin : null,
+      awayDrawnFps: dAway && dAway2 ? +((dAway2.drawFrames - dAway.drawFrames) / 3).toFixed(1) : null,
+      backDrawnFps: dB0 && d1 && dB0.origin === d1.origin ? +((d1.drawFrames - dB0.drawFrames) / backSecs).toFixed(1) : null,
+      backRafFps: dB0 && d1 && dB0.origin === d1.origin ? +((d1.rafFrames - dB0.rafFrames) / backSecs).toFixed(1) : null,
+      frameNavigations: navDelta, procsBack: procDelta(p0, p1), media: await mediaLog() };
+    log('handoff', label, JSON.stringify(h)); return h;
   }
-  result.cardSize = await phase('1-still-card-size', { seconds: 15 });
+  result.handoff = [];
+  // (1) While it builds.
+  result.handoff.push(await handoff('building'));
+  if (!jobDone()) result.stillCast = await phase('3-still-fit-screencast-building', { seconds: 20, cast: true });
+  // (2) In the linger / recording phase: once the job is done and the viewer is still on the card.
+  for (let i = 0; i < 120 && !jobDone(); i++) { await sleep(2000); if (i % 10 === 9) log('waiting for done', last, 'stop', await stopCount()); }
+  result.doneAtS = jobDone() ? at() - sent : null; log('job done?', jobDone(), last, JSON.stringify(await cardState()));
+  // Prefer the moment the viewer says it records; at most 10 s after done.
+  for (let i = 0; i < 10; i++) { const cs = await cardState(); if (cs.media > 0 || !cs.viewer) break; await sleep(1000); }
+  const pre = await cardState(); result.lingerStart = pre; log('linger start', JSON.stringify(pre), JSON.stringify(await mediaLog()));
+  if (pre.viewer) result.handoff.push(await handoff('linger'));
+  else { result.handoff.push({ label: 'linger', skipped: 'viewer already gone at done', card: pre }); log('linger hand-off skipped: viewer already gone'); }
+  // (3) Until the card shows its new picture / turn video and the viewer retires, or 200 s.
+  const tW = Date.now(); const watch = []; let lastKey = ''; let veiledS = 0, viewerS = 0; const firsts = {};
+  while (Date.now() - tW < 200_000) {
+    const cs = await cardState(); const t = Math.round((Date.now() - tW) / 1000);
+    if (cs.viewer) viewerS += 2; if (cs.viewer && cs.shown === 'false') veiledS += 2;
+    for (const k of ['video', 'cover']) if (cs[k] && cs[k] !== 'ph' && !(k in firsts)) firsts[k] = t;
+    if (!cs.viewer && !('viewerGone' in firsts)) firsts.viewerGone = t;
+    const key = JSON.stringify(cs); if (key !== lastKey && watch.length < 60) { watch.push(`${t}s ${key}`); lastKey = key; }
+    if (!cs.viewer && cs.video && cs.videoPlaying) break;
+    await sleep(2000);
+  }
+  result.recording = { watchedS: Math.round((Date.now() - tW) / 1000), firsts, viewerOnCardS: viewerS, veiledWhileViewerS: veiledS, media: await mediaLog(), final: await cardState(), covers: await page.evaluate(() => Object.keys(window.__fbSrc || {}).length).catch(() => null), timeline: watch };
+  log('recording', JSON.stringify(result.recording));
   await fit();
-  result.still = await phase('2-still-fit', { seconds: 20 });
-  result.stillCast = await phase('3-still-fit-screencast', { seconds: 20, cast: true });
-  result.moving = await phase('4-moving', { seconds: 12, during: async () => { const p = await pane(); await page.mouse.move(p.x, p.y); for (let i = 0; i < 20; i++) { await page.mouse.wheel(i % 2 ? -150 : 150, 0); await sleep(450); } } });
-  await fit();
-
   result.after = await phase('5-after-screencast', { seconds: 20, cast: true });
   log('job', last, 'stop', await stopCount(), JSON.stringify(states));
   if (process.env.FULL_TRACE === '1') { const stop = await startTrace(ctx, page); await sleep(15000); result.trace = await stop(); log('trace', JSON.stringify(result.trace).slice(0, 6000)); }
