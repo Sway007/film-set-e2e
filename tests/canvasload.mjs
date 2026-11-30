@@ -6,7 +6,7 @@
 //   - video bytes fetched while sampling.
 // Then, as a check of cause, the same sample with every CineMap iframe hidden (display:none: Chromium stops drawing them).
 // Only numbers and short labels are printed (public repo); screenshots stay on the Mac.
-import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNode } from './lib.mjs';
+import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNode, focusBySearch } from './lib.mjs';
 
 let CANVAS = process.env.CANVAS_ID; const SHARE_URL = process.env.SHARE_URL || '';
 if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
@@ -70,7 +70,7 @@ if (DIAG) {
   page.on('response', async (r) => {
     const u = r.url(); const { host, path: p } = pathCut(u);
     const interesting = /external-apps|cinemap|canvases\/<id>\/(access|share|clone|duplicate)|clone|duplicate/.test(p) || host.startsWith('pr-') || host.startsWith('cm:');
-    if (!interesting || /\.(js|css|png|jpg|webp|woff2?|svg|glb|bin|grd|json)$/.test(p) || diagLog.calls.length > 400) return;
+    if ((!interesting && r.status() < 400) || (r.status() < 400 && /\.(js|css|png|jpg|webp|woff2?|svg|glb|bin|grd|json)$/.test(p)) || diagLog.calls.length > 400) return;
     let code = null; if (r.status() >= 300 && r.status() !== 304) { try { const b = await r.json(); code = typeof b?.code === 'string' ? b.code.slice(0, 40) : typeof b?.error?.code === 'string' ? b.error.code.slice(0, 40) : null; } catch {} }
     diagLog.calls.push(`${sec()}s ${r.request().method()} ${host} ${p} ${r.status()}${code ? ' ' + code : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`);
   });
@@ -135,7 +135,15 @@ try {
     const world = cmNodes.list.find((n) => n.type === 'cinemap-world');
     const at = world ? await centreNode(page, world, cmNodes.all || cmNodes.list).catch(() => null) : null;
     result.opened = { centred: !!at, zoom: at?.zoom ?? null };
-    if (at) { await page.mouse.dblclick(at.x, at.y); log('double-clicked the film set at', sec(), 's'); }
+    let pt = at;
+    if (!pt && world) { // canvas-v2 draws on the GPU (no .react-flow__viewport): jump with the canvas's own node search by the card's title
+      const title = [world.data?.title, world.data?.label, world.data?.name, world.data?.cinemap?.name].find((v) => typeof v === 'string' && v.trim());
+      result.opened.hasTitle = !!title;
+      if (title) pt = await focusBySearch(page, title.trim().slice(0, 40)).catch((e) => { result.opened.searchError = e.message.slice(0, 60); return null; });
+      result.opened.searched = !!pt;
+    }
+    const at2 = pt;
+    if (at2) { await page.mouse.dblclick(at2.x, at2.y); await sleep(3000); if (!(await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0))) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); result.opened.enterButton = true; } } log('double-clicked the film set at', sec(), 's'); }
     const opened = () => page.evaluate(() => { const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]'); if (!d) return { dialog: false };
       const words = [...d.querySelectorAll('*')].filter((e) => e.children.length === 0).map((e) => e.textContent.trim()).filter((t) => t && t.length < 140 && /404|not ?found|fail|error|couldn|can't|cannot|unable|belongs|copy|load|失败|无法|找不到|加载|复制|别人/i.test(t));
       return { dialog: true, testids: [...new Set([...d.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')))].slice(0, 40), iframes: [...d.querySelectorAll('iframe')].map((f) => { try { const x = new URL(f.src); return `${x.host.split('.')[0]}${x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>')}`; } catch { return '?'; } }), words: [...new Set(words)].slice(0, 12) }; }).catch((e) => ({ error: e.message.slice(0, 80) }));
