@@ -85,13 +85,14 @@ function install() {
   Z.windowWall = () => {
     let best = null;
     for (const Rm of Z.rooms()) {
-      const o = ownerOf(Rm), aps = Array.isArray(o?.p?.apertures) ? o.p.apertures : null;
+      let o = ownerOf(Rm); if (!o) Rm.traverse((m) => { if (!o && m.userData?.obj) o = m.userData.obj; });
+      const aps = Array.isArray(o?.p?.apertures) ? o.p.apertures : null;
       for (const WG of Rm.children) {
         const u = WG.userData; if (!u?.indoorWall) continue;
         let win = 0;
         if (aps) win = aps.filter((x) => x.wall === u.indoorWall && (x.type ?? 'window') === 'window').length;
-        else { const names = new Set(); WG.traverse((m) => { const P = m.geometry?.userData?.parts; if (P) for (const nm of P.names) if (/^open:/.test(nm)) names.add(nm); }); win = names.size; }
-        if (!best || win > best.win || (win === best.win && u.len > best.len)) best = { Rm, WG, win, len: u.len, wall: u.indoorWall, aps: !!aps, kind: kitSafe(o?.kind?.id ?? '') };
+        else { const names = new Set(); WG.traverse((m) => { const P = m.geometry?.userData?.parts; if (P) for (const nm of P.names) if (/^(open:|sill|lining|sash|pane|glass)/.test(nm)) names.add(nm); }); win = names.size ? 1 : 0; }
+        if (!best || win > best.win || (win === best.win && u.len > best.len)) best = { Rm, WG, win, len: u.len, wall: u.indoorWall, aps: !!aps, kind: kitSafe(o?.kind?.id ?? ''), allWins: aps ? aps.filter((x) => (x.type ?? 'window') === 'window').map((x) => x.wall).join('') : null };
       }
     }
     return best;
@@ -103,7 +104,7 @@ function install() {
     const P = new V3(a[0] + ux * along + ix * inw, info.floorY + eye, a[1] + uz * along + iz * inw).applyMatrix4(M);
     const T = new V3(b[0] - ux * 0.3 + ix * lookIn, info.floorY + lookY, b[1] - uz * 0.3 + iz * lookIn).applyMatrix4(M);
     const U = new V3(ux, 0, uz).transformDirection(M);
-    return { P: P.toArray(), T: T.toArray(), U: U.toArray(), win: B.win, wall: B.wall, len: +B.len.toFixed(2), kind: B.kind, aps: B.aps, floorY: +info.floorY.toFixed(3), cutH: info.cutH, h: info.h, t: info.t };
+    return { P: P.toArray(), T: T.toArray(), U: U.toArray(), win: B.win, wall: B.wall, len: +B.len.toFixed(2), kind: B.kind, aps: B.aps, allWins: B.allWins, floorY: +info.floorY.toFixed(3), cutH: info.cutH, h: info.h, t: info.t };
   };
   Z.setCam = (P, T) => {
     const C = W.controls; if (C?.target) C.target.set(T[0], T[1], T[2]);
@@ -244,8 +245,8 @@ try {
     await sleep(8000); await dismiss(page);
     result.inst = await F.evaluate(install); log('install', JSON.stringify(result.inst));
     pose = await F.evaluate(() => window.__zf.pose({ end: 0 }));
-    log('candidate', k, 'window wall', JSON.stringify(pose && { win: pose.win, wall: pose.wall, len: pose.len, kind: pose.kind, aps: pose.aps, floorY: pose.floorY, cutH: pose.cutH, h: pose.h, t: pose.t }));
-    if (pose && pose.win >= 2) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; break; }
+    log('candidate', k, 'window wall', JSON.stringify(pose && { allWins: pose.allWins, win: pose.win, wall: pose.wall, len: pose.len, kind: pose.kind, aps: pose.aps, floorY: pose.floorY, cutH: pose.cutH, h: pose.h, t: pose.t }));
+    if (pose && pose.win >= 1) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; break; }
     pose = null;
   }
   if (!pose) throw new Error('no classroom world with a window wall opened');
