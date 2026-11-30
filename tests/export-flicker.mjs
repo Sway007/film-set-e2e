@@ -123,7 +123,11 @@ function instrument() {
  *  resolves every 'oNN' literal by the object's name (camera/director/pair.js loadPair fallback). Returns what it changed. */
 function idsByName() {
   const none = () => null; const out = [];
-  try { if (window.__agent?.ctx) { window.__agent.ctx.__xfObjById ??= window.__agent.ctx.objById; window.__agent.ctx.objById = none; out.push('ctx'); } else if (!window.__agent) { window.__agent = { ctx: { objById: none } }; out.push('stub'); } else { window.__agent.ctx = { objById: none }; out.push('ctx-new'); } } catch (e) { out.push('err'); }
+  // the director asks the parent page's table first (window.parent.__agent), then this page's: blank both
+  for (const [tag, win] of [['parent', window.parent !== window ? window.parent : null], ['self', window]]) {
+    if (!win) continue;
+    try { const A = win.__agent; if (A?.ctx) { if (!('__xfObjById' in A.ctx)) A.ctx.__xfObjById = A.ctx.objById; A.ctx.objById = none; out.push(`${tag}:ctx`); } else if (A) { A.ctx = { objById: none }; out.push(`${tag}:ctx-new`); } else if (tag === 'self') { win.__agent = { ctx: { objById: none } }; out.push(`${tag}:stub`); } } catch { out.push(`${tag}:err`); }
+  }
   return out;
 }
 
