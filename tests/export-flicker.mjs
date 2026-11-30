@@ -23,8 +23,22 @@ const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace
 const scrubMsg = (s) => scrub(String(s ?? '').replace(/「[^」]*」/g, '「…」').replace(/"[^"]*"|'[^']*'|“[^”]*”/g, '<q>').replace(/\b(kit|kind):\S+/gi, '$1:<id>').replace(/\b[a-z]{2,6}\d?_\d{3,}\b/gi, '<kit>').replace(/wss?:\/\/\S+/g, '<ws>')).slice(0, 160);
 const { ctx, page } = await launch();
 const consoleErr = []; page.on('pageerror', (e) => { if (consoleErr.length < 20) consoleErr.push(scrub(e?.message)); });
+// Read-only session on CineMap: writes to the scenes API are dropped (counted). For a world whose old saved script collides on load
+// (4.4 copies, see idsByName), the agent ids the director could not place are served as 'missing:oNN' in the scene file this page
+// reads, so S.prop skips that one piece (lib/stage.js staleRef) and the rest of the staging loads. Nothing is written back.
+const MISSING = new Set(), staleSeen = new Set(); const routeStat = { blockedWrites: 0, rewritten: 0 };
+await ctx.route(/\/api\/scenes/, async (route) => {
+  const rq = route.request();
+  if (rq.method() !== 'GET') { routeStat.blockedWrites++; return route.abort(); }
+  if (!MISSING.size || /\/revision/.test(rq.url())) return route.continue();
+  let res; try { res = await route.fetch(); } catch { return route.continue(); }
+  let body = await res.text(); const before = body;
+  for (const id of MISSING) body = body.replace(new RegExp(`(\\\\?['"\`])#?${id}\\1`, 'g'), (all, q) => `${q}missing:${id}${q}`);
+  if (body !== before) routeStat.rewritten++;
+  return route.fulfill({ response: res, body });
+});
 const dirLines = []; // [director] console lines: the bracket tag and the scrubbed text (no names / kit ids / ws URLs)
-page.on('console', (m) => { const tx = m.text(); const tag = /^\s*\[(director|look|export|stage|lab)\]/.exec(tx)?.[1]; if (!tag || dirLines.length >= 60) return; const k = /编排没载上/.test(tx) ? 'A' : /存着的脚本里有这一页认不出的物体编号/.test(tx) ? 'B' : /没有这个构件/.test(tx) ? 'NOKIT' : '-'; dirLines.push(`${m.type()} [${tag}] ${k} ${scrubMsg(tx.replace(/^\s*\[[^\]]*\]\s*/, '')).slice(0, 50)}`); });
+page.on('console', (m) => { const tx = m.text(); { const sm = /认不出的物体编号\s+(o\d+)/.exec(tx); if (sm) staleSeen.add(sm[1].toLowerCase()); } const tag = /^\s*\[(director|look|export|stage|lab)\]/.exec(tx)?.[1]; if (!tag || dirLines.length >= 60) return; const k = /编排没载上/.test(tx) ? 'A' : /存着的脚本里有这一页认不出的物体编号/.test(tx) ? 'B' : /没有这个构件/.test(tx) ? 'NOKIT' : '-'; dirLines.push(`${m.type()} [${tag}] ${k} ${scrubMsg(tx.replace(/^\s*\[[^\]]*\]\s*/, '')).slice(0, 50)}`); });
 
 /** In-page instrumentation (the editor frame). Installed once; X.on switches the per-frame sampling on. */
 function instrument() {
@@ -239,7 +253,7 @@ try {
     }
     for (const [k0, row] of rows.entries()) { const k = row.k ?? k0;
       await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
-      const Fs = await editorFrame(60000); if (!Fs) { result.scan.push({ k, editor: false }); continue; }
+      let Fs = await editorFrame(60000); if (!Fs) { result.scan.push({ k, editor: false }); continue; }
       let fl = [];
       for (let i = 0; i < 6; i++) { fl = await Fs.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0 })); } catch { return []; } }).catch(() => []); if (fl.length) break; await sleep(2000); }
       if (!fl.length) { result.scan.push({ k, films: 0 }); log('scan', k, 'films 0'); continue; }
@@ -253,6 +267,12 @@ try {
         // (pair.js loadPair) collides with an object another S.prop already took ("已经登记成"). White-box only: make this page's id table
         // answer nothing for the load, so every literal goes through the by-name fallback, and try once more.
         if (!r.ok && r.code === 'LOAD_FAILED' && /已经登记成/.test(r.msg ?? '')) { const ib = await Fs.evaluate(idsByName).catch(() => ['eval']); byName = true; dirLines.push(`-- retry with ids by name ${(ib ?? []).join(',')} --`); r = await exp1(); }
+        if (!r.ok && r.code === 'LOAD_FAILED' && /已经登记成/.test(r.msg ?? '') && staleSeen.size) {
+          for (const id of staleSeen) MISSING.add(id); dirLines.push(`-- reload with ${MISSING.size} stale id(s) served as missing --`);
+          await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+          const F2 = await editorFrame(90000);
+          if (F2) { Fs = F2; for (let i = 0; i < 6; i++) { const ok = await Fs.evaluate(() => { try { return (window.__director.films?.() ?? []).length; } catch { return 0; } }).catch(() => 0); if (ok) break; await sleep(2000); } await Fs.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {}); await sleep(4000); await Fs.evaluate(instrument).catch(() => null); byName = 'missing'; r = await exp1(); }
+        }
         const frames = r.ok ? await Fs.evaluate(() => window.__xf.frames).catch(() => []) : [];
         let best = null;
         if (frames.length > 12) { const sc = [...Array(144).keys()].map((c) => ({ c, ...period3(frames.map((f) => f.grid?.[c] ?? 0)) })).sort((a, b) => b.amp - a.amp); best = { cells3: sc.filter((q) => q.amp >= 3 && q.ratio >= 3).length, top: sc.slice(0, 3).map((q) => [q.c, q.amp, q.ratio]) }; fs.writeFileSync(path.join(OUT, `scan-${k}-${j}.json`), JSON.stringify(frames)); }
@@ -345,4 +365,4 @@ try {
   result.errs = await F.evaluate(() => window.__xf.errs).catch(() => null);
   await shot(page, 'end');
 } catch (e) { if (e?.done) log('done'); else { result.error = scrub(e?.message || e); log('ERROR', result.error); await shot(page, 'error'); } }
-finally { result.pageErrors = consoleErr; result.dirLines = dirLines.slice(-20); save(); await ctx.close(); }
+finally { result.routeStat = { ...routeStat, missingIds: MISSING.size }; result.pageErrors = consoleErr; result.dirLines = dirLines.slice(-20); save(); await ctx.close(); }
