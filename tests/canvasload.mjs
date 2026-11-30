@@ -249,15 +249,21 @@ try {
     L.onCanvas = await lockedState(); L.onCanvas.vercelFrames = vercelFrames(); await shot(page, 'l-canvas'); log('locked on canvas', JSON.stringify(L.onCanvas));
     L.open = await openFilmSet(); await sleep(10000);
     L.opened = await lockedState(); L.opened.vercelFrames = vercelFrames(); L.opened.frameHosts = frameHosts(); log('cm net so far', JSON.stringify(result.cmNet)); L.opened.viewers = await cmViewers(); await shot(page, 'l-opened'); log('locked opened', JSON.stringify({ open: L.open, ...L.opened }));
+    // how the canvas tab sees the switch (counts only): its visibility while the other tab is in front, and focus / visibility events after
+    await page.evaluate(() => { const c = (window.__lkEv = { focus: 0, vis: 0, blur: 0, hidden: 0 }); window.addEventListener('focus', () => c.focus++); window.addEventListener('blur', () => c.blur++); document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? c.vis++ : c.hidden++)); }).catch(() => {});
+    const lkEv = () => page.evaluate(() => ({ ...window.__lkEv, state: document.visibilityState, hasFocus: document.hasFocus() })).catch(() => null);
     const p2 = await ctx.newPage(); await p2.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(5000);
     L.cmJwtAfterShare = (await ctx.cookies()).some((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain) && c.name === '_vercel_jwt');
+    L.evWhileAway = await lkEv();
     const navs0 = navs; const tb = Date.now(); await page.bringToFront(); L.back = []; L.clearedAt = null; L.cinemapFrameAt = null; L.coverOkAt = null;
     while (Date.now() - tb < 90000) { const st = await lockedState(); const t = Math.round((Date.now() - tb) / 1000); const v = await cmViewers();
       if (!st.locked && L.clearedAt === null) L.clearedAt = t; if ((st.dialogIframes || []).includes('cinemap') && L.cinemapFrameAt === null) L.cinemapFrameAt = t; if (/ok/.test(st.cinemapImgs || '') && L.coverOkAt === null) L.coverOkAt = t;
       if (L.back.length < 30) L.back.push({ t, locked: st.locked, dialog: st.dialog, dialogIframes: st.dialogIframes, cinemapIframes: st.cinemapIframes, vercelIframes: st.vercelIframes, vercelFrames: vercelFrames(), imgs: st.cinemapImgs, viewers: v, frames: frameHosts() });
+      // no focus / visibility event reached the tab within 30 s (automation tabs need not fire them): one synthetic window focus, labelled
+      if (t >= 30 && L.synthFocusAt == null && L.clearedAt === null) { L.evBeforeSynth = await lkEv(); const e = L.evBeforeSynth || {}; if (!e.focus && !e.vis) { L.synthFocusAt = t; await page.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {}); } else L.synthFocusAt = -1; }
       if (L.clearedAt !== null && L.cinemapFrameAt !== null && t - Math.max(L.clearedAt, L.cinemapFrameAt) > 15) break; await sleep(3000); }
     L.reloadsAfterBack = navs - navs0; await shot(page, 'l-back');
-    clearInterval(globalThis.__lockedTimer); log('cm net', JSON.stringify(result.cmNet)); log('locked seen (time, count)', JSON.stringify(result.lockedSeen)); log('locked back', JSON.stringify({ cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
+    clearInterval(globalThis.__lockedTimer); log('cm net', JSON.stringify(result.cmNet)); log('locked seen (time, count)', JSON.stringify(result.lockedSeen)); log('locked back', JSON.stringify({ evWhileAway: L.evWhileAway, evBeforeSynth: L.evBeforeSynth, synthFocusAt: L.synthFocusAt ?? null, evEnd: await lkEv(), cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
     throw Object.assign(new Error('locked done'), { done: true });
   }
   if (process.env.MODE === 'reshootwait') {
