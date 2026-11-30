@@ -155,18 +155,53 @@ function install() {
   };
   Z.setCam = (P, T) => {
     try { window.__nodeIdle?.wake?.('zf'); } catch {}
+    // the interior's own first-person camera owns the view when it is on (interior/cam.js): set its pose (S.p, yaw, pitch) and push
+    const IC = (() => { try { return window.__interior?.cam ?? null; } catch { return null; } })();
+    if (IC?.S?.on) {
+      const S = IC.S, dx = T[0] - P[0], dy = T[1] - P[1], dz = T[2] - P[2], L = Math.hypot(dx, dy, dz) || 1;
+      S.p.set(P[0], P[1], P[2]); S.yaw = S.yawT = Math.atan2(-dx / L, -dz / L); S.pitch = S.pitchT = Math.asin(Math.max(-1, Math.min(1, dy / L)));
+      S.vel.set(0, 0, 0); S.goal = null; S.keys?.clear?.(); try { IC.cancelTween?.(); } catch {} IC.push(); Z.via = 'interior'; cam.updateMatrixWorld(); return;
+    }
+    Z.via = 'controls';
     const C = W.controls; if (C?.target) C.target.set(T[0], T[1], T[2]);
     cam.position.set(P[0], P[1], P[2]); cam.lookAt(T[0], T[1], T[2]);
     if (C?.update) { const dmp = C.enableDamping; C.enableDamping = false; C.update(); C.enableDamping = dmp; }
     cam.updateMatrixWorld();
   };
   Z.camAt = () => cam.position.toArray();
+  // the share page bridge's soft world edge (apps/web/static/editor-bridge.js softEdge: a world-size plane at y = 0.15, background colour, alpha map
+  // opaque only in the outer band of the ground field): where it is, what alpha it has over the window-wall strip, and per render its opacity
+  Z.edgeMesh = () => { let e = null; W.scene.traverse((m) => { if (!e && m.name === 'edge-soft') e = m; }); return e; };
+  Z.edge = () => {
+    const e = Z.edgeMesh(); if (!e) return null; const mt = e.material, img = mt.alphaMap?.image; let g = null; try { g = img?.getContext?.('2d'); } catch {}
+    const N = img?.width ?? 0, D = g && N ? g.getImageData(0, 0, N, N).data : null; const s = e.scale.x;
+    const alphaAt = (x, z) => { if (!D) return null; const i = Math.min(N - 1, Math.max(0, Math.floor(((x - e.position.x) / s + 0.5) * N))), j = Math.min(N - 1, Math.max(0, Math.floor(((z - e.position.z) / s + 0.5) * N))); return D[(j * N + i) * 4]; };
+    const NB = Z.near(); const pts = [];
+    if (NB.list) for (let i = 0; i <= 8; i++) for (const inw of [0.02, 0.2, 1.0, 3.0]) { const p = NB.loc(NB.L * i / 8, inw, 0); pts.push(alphaAt(p.x, p.z)); }
+    const rc = new V3(); NB.B?.Rm.getWorldPosition(rc);
+    let ring = null; try { ring = !!W.ambience?.modules?.get?.('horizon')?.stats?.().shown; } catch {}
+    return { vis: effVis(e), opacity: mt.opacity, y: +e.position.y.toFixed(3), scale: +s.toFixed(1), half: W.ground?.field?.half ?? null, ring, ambRingOn: !!W.ambience?.ringOn, roomAt: rc.toArray().map((v) => +v.toFixed(2)), stripAlpha: pts, po: [mt.polygonOffsetFactor, mt.polygonOffsetUnits], dw: mt.depthWrite };
+  };
+  Z.recEdge = (on) => {
+    const e = Z.edgeMesh(); if (!e) return null;
+    if (on) { Z.eOps = []; if (!e.__zf) { const f = e.onBeforeRender; e.onBeforeRender = function (...a) { const r = f?.apply(this, a); if (Z.eOps) Z.eOps.push(this.material.opacity); return r; }; e.__zf = true; } return 'on'; }
+    const o = Z.eOps ?? []; Z.eOps = null; let flips = 0; for (let i = 1; i < o.length; i++) if (o[i] !== o[i - 1]) flips++;
+    return { renders: o.length, flips, ones: o.filter((v) => v > 0.5).length };
+  };
   Z.canvasRect = () => { const r = R.domElement.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
   // projection actually used (near-lift may push near out): read back from the projection matrix
   Z.depth = () => { const e = cam.projectionMatrix.elements; const persp = e[11] === -1; const near = persp ? e[14] / (e[10] - 1) : null, far = persp ? e[14] / (e[10] + 1) : null; return { camNear: cam.near, camFar: cam.far, near: near && +near.toFixed(4), far: far && +far.toFixed(1), fov: cam.fov, log: !!R.capabilities?.logarithmicDepthBuffer, rev: !!R.capabilities?.reversedDepthBuffer, webgpu: !!R.isWebGPURenderer, backend: String(W.renderBackend?.name ?? W.renderBackend?.kind ?? '') .slice(0, 20), dpr: devicePixelRatio, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return null; } })(), nodeLite: !!window.__nodeLite, nearLift: (() => { try { const s = W.nearLift?.stats?.(); return s ? JSON.stringify(s).slice(0, 160) : null; } catch { return null; } })() }; };
   // shadow maps frozen / thawed
   Z.freezeShadows = (on) => { const SM = R.shadowMap; if (!SM) return 'nosm'; if (on) { Z._sm = { a: SM.autoUpdate }; SM.autoUpdate = false; SM.needsUpdate = false; W.scene.traverse((l) => { if (l.isLight && l.shadow) { l.shadow.__za = l.shadow.autoUpdate; l.shadow.autoUpdate = false; } }); } else if (Z._sm) { SM.autoUpdate = Z._sm.a; SM.needsUpdate = true; W.scene.traverse((l) => { if (l.isLight && l.shadow && '__za' in l.shadow) { l.shadow.autoUpdate = l.shadow.__za; delete l.shadow.__za; } }); } return 'ok'; };
   return { webgpu: !!R.isWebGPURenderer, meshes: meshes().length, rooms: Z.rooms().length };
+}
+
+/** in-page fix candidates (MODE=...,fix:<name>): each (on) applies, (false) undoes */
+function installFixes() {
+  const W = window.__workshop, Z = window.__zf; const F = (window.__zfFix = {});
+  F.edgeoff = (on) => { const e = Z.edgeMesh(); if (!e) return 'noedge'; if (on) { F._v = e.visible; e.visible = false; return 'hidden'; } e.visible = F._v ?? true; return 'restored'; };
+  F.edgelow = (on) => { const e = Z.edgeMesh(); if (!e) return 'noedge'; if (on) { F._y = e.position.y; e.position.y = -0.5; return 'y-0.5'; } e.position.y = F._y ?? 0.15; return 'restored'; };
+  return Object.keys(F);
 }
 
 /** decode page: keeps luma frames, computes flips */
@@ -284,7 +319,7 @@ try {
     F = await editorFrame(90000); if (!F) { log('candidate', k, 'no editor'); continue; }
     await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
     await sleep(8000); await dismiss(page);
-    result.inst = await F.evaluate(install); log('install', JSON.stringify(result.inst));
+    result.inst = await F.evaluate(install); result.fixes = await F.evaluate(installFixes); log('install', JSON.stringify(result.inst), JSON.stringify(result.fixes));
     pose = await F.evaluate(() => window.__zf.pose({ end: 0 }));
     log('candidate', k, 'window wall', JSON.stringify(pose && { allWins: pose.allWins, win: pose.win, wall: pose.wall, len: pose.len, kind: pose.kind, aps: pose.aps, floorY: pose.floorY, cutH: pose.cutH, h: pose.h, t: pose.t }));
     if (pose && pose.win >= 1) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; result.lite = await F.evaluate(() => ({ nodeLite: !!window.__nodeLite, idle: !!window.__nodeIdle, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return 'err'; } })(), look: !!window.__director?.filmLook })).catch(() => null); log('page', JSON.stringify(result.lite)); break; }
@@ -292,6 +327,7 @@ try {
   }
   if (!pose) throw new Error('no classroom world with a window wall opened');
   result.strip = await F.evaluate(() => window.__zf.strip()); log('strip', JSON.stringify(result.strip));
+  result.edge = await F.evaluate(() => window.__zf.edge()); log('soft edge', JSON.stringify(result.edge));
   const clip = await canvasClip(F);
   result.clip = { w: clip.width, h: clip.height };
 
@@ -305,9 +341,11 @@ try {
   for (const ps of poses) {
     const P = await F.evaluate((o) => window.__zf.pose(o), ps.o); if (!P) continue;
     result.depth = await F.evaluate(() => window.__zf.depth());
+    await F.evaluate(() => window.__zf.recEdge(true));
     const asIs = await measure(F, P, clip, { name: `${ps.tag}-asis` });
+    asIs.edgeOps = await F.evaluate(() => window.__zf.recEdge(false)); asIs.via = await F.evaluate(() => window.__zf.via);
     const depthAt = await F.evaluate(() => window.__zf.depth());
-    log(ps.tag, 'as is', JSON.stringify({ still: asIs.still, rate: asIs.moving.rate, changeRate: asIs.moving.changeRate, px1: asIs.moving.px1, px3: asIs.moving.px3, drift: asIs.drift, depth: depthAt }));
+    log(ps.tag, 'as is', JSON.stringify({ via: asIs.via, edgeOps: asIs.edgeOps, still: asIs.still, rate: asIs.moving.rate, changeRate: asIs.moving.changeRate, px1: asIs.moving.px1, px3: asIs.moving.px3, drift: asIs.drift, depth: depthAt }));
     log(ps.tag, 'as is map (per mille of pixel-steps, 16 x 10)', JSON.stringify(asIs.moving.map));
     const surf = await surfaces(F, P, asIs.moving.top);
     log(ps.tag, 'surfaces', JSON.stringify(surf));
