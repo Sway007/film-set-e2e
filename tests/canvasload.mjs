@@ -98,6 +98,9 @@ async function openFilmSet() {
   let pt = world ? await centreNode(page, world, cmNodes.all || cmNodes.list).catch(() => null) : null; o.centred = !!pt;
   if (!pt && world) { const title = [world.data?.title, world.data?.label, world.data?.name, world.data?.cinemap?.name].find((v) => typeof v === 'string' && v.trim());
     if (title) pt = await focusBySearch(page, title.trim().slice(0, 40)).catch(() => null); o.searched = !!pt; }
+  if (world) { const d = world.data || {}; o.dataKeys = Object.keys(d).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 30); o.cinemapKeys = Object.keys(d.cinemap || {}).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40); o.titleIn = ['title', 'label', 'name'].filter((k) => typeof d[k] === 'string' && d[k].trim()).concat(typeof d.cinemap?.name === 'string' && d.cinemap.name.trim() ? ['cinemap.name'] : []); }
+  o.cardTitleShown = await page.evaluate(() => { const n = [...document.querySelectorAll('.react-flow__node')].find((x) => /cinemap-world/.test(x.className) || x.querySelector('[data-testid^="cinemap-world"]')); if (!n) return null; const t = n.querySelector('[data-testid*="title"], [class*="title"]'); return t ? (t.textContent || '').trim().length > 0 : 'noTitleEl'; }).catch(() => null);
+  if (!pt) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); o.enterButtonOnly = true; await sleep(3000); } }
   if (pt) { await page.mouse.dblclick(pt.x, pt.y); await sleep(3000); if (!(await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0))) { const b = page.locator('[data-testid="cinemap-world-enter"]').first(); if (await b.count().catch(() => 0)) { await b.click({ force: true }).catch(() => {}); o.enterButton = true; } } }
   o.dialog = (await page.locator('[data-testid="cinemap-world-detail-dialog"]').count().catch(() => 0)) > 0; return o;
 }
