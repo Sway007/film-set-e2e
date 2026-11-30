@@ -8,7 +8,7 @@
 // Only numbers and short labels are printed (public repo); screenshots stay on the Mac.
 import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNode, focusBySearch } from './lib.mjs';
 
-let CANVAS = process.env.CANVAS_ID; const SHARE_URL = process.env.SHARE_URL || '';
+let CANVAS = process.env.CANVAS_ID; const CLONE_PREFIX = /^[0-9a-f]{8}$/.test(CANVAS || '') ? CANVAS : ''; if (CLONE_PREFIX) CANVAS = ''; // 8 hex: reuse that earlier clone of this Mac const SHARE_URL = process.env.SHARE_URL || '';
 if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
 const cloneIds = { src: new Set(), copy: new Set() };
 const LOCKED = process.env.MODE === 'locked';
@@ -130,7 +130,7 @@ try {
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
   if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait', 'cardtimes'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
-    const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f) && (!CLONE_PREFIX || fs.readFileSync(f, 'utf8').trim().startsWith(CLONE_PREFIX))).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
   }
   if (SHARE_URL && !CANVAS) {
@@ -182,12 +182,24 @@ try {
     const left = (await ctx.cookies()).filter((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain)).length;
     result.locked = { control: keep, cmCookiesDropped: keep ? 0 : cmc.length, cmCookiesLeft: left, feJwt: all.some((c) => c.domain.replace(/^\./, '') === FE && c.name === '_vercel_jwt') };
     if (process.env.VERCEL_SHARE && !result.locked.feJwt) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
-    { const tn = Date.now(); const cmNet = (result.cmNet = []); const lab = (u) => { try { const x = new URL(u); return /^pr-\d+\.cinemap\.space$/.test(x.host) ? 'cm' : x.host.endsWith('vercel.com') ? 'vercel.com' : null; } catch { return null; } };
-      page.on('response', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 40) return; const loc = r.headers()['location']; let lh = null; try { lh = loc ? (lab(new URL(loc, r.url()).href) || 'other') : null; } catch {} cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s ${h} ${r.request().resourceType()} ${new URL(r.url()).pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').slice(0, 30)} ${r.status()}${lh ? ' -> ' + lh : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`); });
-      page.on('request', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 40 || r.isNavigationRequest()) return; let q = ''; try { q = new URL(r.url()).searchParams.has('tapnow_access') ? ' probe' : ''; } catch {} cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s req ${h} ${r.resourceType()} ${new URL(r.url()).pathname.slice(0, 30)}${q}`); });
+    { const tn = (globalThis.__tn = Date.now()); const cmNet = (result.cmNet = []); const lab = (u) => { try { const x = new URL(u); return /^pr-\d+\.cinemap\.space$/.test(x.host) ? 'cm' : x.host.endsWith('vercel.com') ? 'vercel.com' : null; } catch { return null; } };
+      const sub = (r) => { try { return r.frame() !== page.mainFrame() && r.resourceType() !== 'document'; } catch { return false; } };
+      page.on('response', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 60 || sub(r.request())) return; const loc = r.headers()['location']; let lh = null; try { lh = loc ? (lab(new URL(loc, r.url()).href) || 'other') : null; } catch {} cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s ${h} ${r.request().resourceType()} ${new URL(r.url()).pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').slice(0, 30)} ${r.status()}${lh ? ' -> ' + lh : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`); });
+      // every preview-access probe (the favicon with tapnow_access), start time, type and how it ended; how many were in flight at once
+      result.probes = []; result.probeMaxInflight = 0; result.mainCmTypes = {}; result.mainVercelFetch = 0; let inflight = 0; const pStart = new Map();
+      const isProbe = (r) => { try { const u = new URL(r.url()); return /^pr-\d+\.cinemap\.space$/.test(u.host) && u.pathname === '/favicon.ico' && u.searchParams.has('tapnow_access'); } catch { return false; } };
+      const rootReq = (r) => { let x = r; while (x.redirectedFrom()) x = x.redirectedFrom(); return x; };
+      const endProbe = (r, how) => { const s0 = rootReq(r); const p = pStart.get(s0); if (!p) return; pStart.delete(s0); inflight--; if (result.probes.length < 40) result.probes.push(`${p.t}s ${p.type} ${how} ${((Date.now() - tn) / 1000 - p.t).toFixed(1)}s`); };
+      result.probeStarts = [];
+      page.on('request', (r) => { if (r.redirectedFrom()) return; const h = lab(r.url()); let main = false; try { main = r.frame() === page.mainFrame(); } catch {}
+        if (main && h === 'cm') result.mainCmTypes[r.resourceType()] = (result.mainCmTypes[r.resourceType()] || 0) + 1; if (main && h === 'vercel.com' && r.resourceType() === 'fetch') result.mainVercelFetch++;
+        if (!isProbe(r)) return; inflight++; result.probeMaxInflight = Math.max(result.probeMaxInflight, inflight); const t = +((Date.now() - tn) / 1000).toFixed(1); result.probeStarts.push(t); pStart.set(r, { t, type: r.resourceType() }); });
+      page.on('requestfinished', async (r) => { const s0 = rootReq(r); if (!pStart.has(s0)) return; const resp = await r.response().catch(() => null); const st = resp ? resp.status() : 0; if (st >= 300 && st < 400) return; endProbe(r, `${lab(r.url()) || 'other'} ${st}`); });
+      page.on('request', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 60 || r.isNavigationRequest() || sub(r)) return; let q = ''; try { q = new URL(r.url()).searchParams.has('tapnow_access') ? ' probe' : ''; } catch {} cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s req ${h} ${r.resourceType()} ${new URL(r.url()).pathname.slice(0, 30)}${q}`); });
       // the locked notice, sampled every second (a short-lived one would be missed by the checkpoints)
       result.lockedSeen = []; const tl = setInterval(async () => { const n = await page.locator('[data-testid="cinemap-world-preview-locked"]').count().catch(() => -1); const k = `${n}`; const last = result.lockedSeen[result.lockedSeen.length - 1]; if ((!last || last.split(' ')[1] !== k) && result.lockedSeen.length < 30) result.lockedSeen.push(`${((Date.now() - tn) / 1000).toFixed(1)}s ${k}`); }, 1000); globalThis.__lockedTimer = tl;
-      page.on('requestfailed', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 40) return; cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s ${h} ${r.resourceType()} ${new URL(r.url()).pathname.slice(0, 30)} FAILED ${scrub(r.failure()?.errorText).slice(0, 40)}`); }); }
+      page.on('requestfailed', (r) => endProbe(r, `${lab(r.url()) || 'other'} FAILED ${scrub(r.failure()?.errorText).slice(0, 30)}`));
+      page.on('requestfailed', (r) => { const h = lab(r.url()); if (!h || cmNet.length >= 60 || sub(r)) return; cmNet.push(`${((Date.now() - tn) / 1000).toFixed(1)}s ${h} ${r.resourceType()} ${new URL(r.url()).pathname.slice(0, 30)} FAILED ${scrub(r.failure()?.errorText).slice(0, 40)}`); }); }
     log('locked setup', JSON.stringify(result.locked));
   }
   // Sway 11-28: no sign-in by script. The window opens on the canvas; whoever is at the Mac signs in to Vercel and TapNow there
@@ -252,18 +264,30 @@ try {
     // how the canvas tab sees the switch (counts only): its visibility while the other tab is in front, and focus / visibility events after
     await page.evaluate(() => { const c = (window.__lkEv = { focus: 0, vis: 0, blur: 0, hidden: 0 }); window.addEventListener('focus', () => c.focus++); window.addEventListener('blur', () => c.blur++); document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? c.vis++ : c.hidden++)); }).catch(() => {});
     const lkEv = () => page.evaluate(() => ({ ...window.__lkEv, state: document.visibilityState, hasFocus: document.hasFocus() })).catch(() => null);
-    const p2 = await ctx.newPage(); await p2.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(5000);
+    const tNow = () => +((Date.now() - globalThis.__tn) / 1000).toFixed(1);
+    if (process.env.OPEN_VIEW === 'hidden') {
+      // the tab reported hidden (getter override + visibilitychange, labelled synthetic): the periodic ask should stop; visible again: ask at once and start over
+      const H = (L.hidden = {}); H.probesBefore = result.probeStarts.length; H.hiddenAt = tNow();
+      await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      await sleep(3000); H.probesAfter3s = result.probeStarts.length; await sleep(42000); H.probesWhileHidden = result.probeStarts.length - H.probesAfter3s; H.lockedStill = (await lockedState()).locked;
+      H.visibleAt = tNow(); await page.evaluate(() => { delete document.visibilityState; delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      const nv = result.probeStarts.length; await sleep(35000); H.probesAfterVisible = result.probeStarts.slice(nv); H.ev = await lkEv();
+      clearInterval(globalThis.__lockedTimer); log('hidden', JSON.stringify(H)); log('probes', JSON.stringify({ starts: result.probeStarts, ends: result.probes, maxInflight: result.probeMaxInflight, mainCmTypes: result.mainCmTypes, mainVercelFetch: result.mainVercelFetch }));
+      throw Object.assign(new Error('locked done'), { done: true });
+    }
+    L.shareOpenAt = tNow(); const p2 = await ctx.newPage(); await p2.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); L.shareLoadedAt = tNow(); await sleep(5000);
     L.cmJwtAfterShare = (await ctx.cookies()).some((c) => /^\.?pr-\d+\.cinemap\.space$/.test(c.domain) && c.name === '_vercel_jwt');
     L.evWhileAway = await lkEv();
-    const navs0 = navs; const tb = Date.now(); await page.bringToFront(); L.back = []; L.clearedAt = null; L.cinemapFrameAt = null; L.coverOkAt = null;
+    const navs0 = navs; const tb = Date.now(); L.backAt = tNow(); await page.bringToFront(); L.back = []; L.clearedAt = null; L.cinemapFrameAt = null; L.coverOkAt = null;
     while (Date.now() - tb < 90000) { const st = await lockedState(); const t = Math.round((Date.now() - tb) / 1000); const v = await cmViewers();
       if (!st.locked && L.clearedAt === null) L.clearedAt = t; if ((st.dialogIframes || []).includes('cinemap') && L.cinemapFrameAt === null) L.cinemapFrameAt = t; if (/ok/.test(st.cinemapImgs || '') && L.coverOkAt === null) L.coverOkAt = t;
       if (L.back.length < 30) L.back.push({ t, locked: st.locked, dialog: st.dialog, dialogIframes: st.dialogIframes, cinemapIframes: st.cinemapIframes, vercelIframes: st.vercelIframes, vercelFrames: vercelFrames(), imgs: st.cinemapImgs, viewers: v, frames: frameHosts() });
       // no focus / visibility event reached the tab within 30 s (automation tabs need not fire them): one synthetic window focus, labelled
+      if (process.env.OPEN_VIEW === 'nosynth') L.synthFocusAt = 'off'; // nosynth: no synthetic event at all (the periodic ask alone must clear it)
       if (t >= 30 && L.synthFocusAt == null && L.clearedAt === null) { L.evBeforeSynth = await lkEv(); const e = L.evBeforeSynth || {}; if (!e.focus && !e.vis) { L.synthFocusAt = t; await page.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {}); } else L.synthFocusAt = -1; }
       if (L.clearedAt !== null && L.cinemapFrameAt !== null && t - Math.max(L.clearedAt, L.cinemapFrameAt) > 15) break; await sleep(3000); }
     L.reloadsAfterBack = navs - navs0; await shot(page, 'l-back');
-    clearInterval(globalThis.__lockedTimer); log('cm net', JSON.stringify(result.cmNet)); log('locked seen (time, count)', JSON.stringify(result.lockedSeen)); log('locked back', JSON.stringify({ evWhileAway: L.evWhileAway, evBeforeSynth: L.evBeforeSynth, synthFocusAt: L.synthFocusAt ?? null, evEnd: await lkEv(), cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
+    clearInterval(globalThis.__lockedTimer); log('cm net', JSON.stringify(result.cmNet)); log('locked seen (time, count)', JSON.stringify(result.lockedSeen)); log('probes', JSON.stringify({ shareOpenAt: L.shareOpenAt, shareLoadedAt: L.shareLoadedAt, backAt: L.backAt, starts: result.probeStarts, ends: result.probes, maxInflight: result.probeMaxInflight, mainCmTypes: result.mainCmTypes, mainVercelFetch: result.mainVercelFetch })); log('locked back', JSON.stringify({ evWhileAway: L.evWhileAway, evBeforeSynth: L.evBeforeSynth, synthFocusAt: L.synthFocusAt ?? null, evEnd: await lkEv(), cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
     throw Object.assign(new Error('locked done'), { done: true });
   }
   if (process.env.MODE === 'reshootwait') {
