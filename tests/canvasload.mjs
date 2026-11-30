@@ -15,7 +15,7 @@ const SECONDS = Math.max(6, Number(process.env.PLAY_SECONDS || 20));
 const { ctx, page } = await launch();
 // Every node stamped data.cinemap, as the canvas's overview answers carry them (latest answer wins).
 const cmNodes = { list: [] };
-page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); Object.values(o).forEach(walk); } }; walk(d); if (out.length) cmNodes.list = out; } catch {} });
+page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); Object.values(o).forEach(walk); } }; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; } } catch {} });
 const kindOf = (u) => { try { const x = new URL(u); if (!/cinemap/.test(x.host)) return null; return x.searchParams.get('render') === 'clips' ? 'clipRender' : x.searchParams.get('embed') === 'node' ? 'nodeViewer' : 'other'; } catch { return null; } };
 const cmFrames = () => page.frames().filter((f) => f !== page.mainFrame() && kindOf(f.url()));
 
@@ -54,6 +54,31 @@ async function sample(name) {
   log(name, JSON.stringify(out));
   await shot(page, name);
   return out;
+}
+
+// Sway 11-30 (joint-debug 4.1, "film set never loads"): MODE=diag records, from before the clone, what the canvas and its CineMap
+// frames ask for and what goes wrong: BFF external-apps calls and CineMap calls (method, host label, path with ids cut, status, error
+// code), failed requests, console errors/warnings and page errors (URLs, ids and quoted text taken out), and in the end the film set
+// cards' state. Public repo: only labels, paths, statuses and codes.
+const DIAG = process.env.MODE === 'diag';
+const diagLog = { calls: [], failed: [], console: [], pageErrors: [], t0: Date.now() };
+const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').replace(/"[^"]{24,}"/g, '"…"').replace(/\S+@\S+\.\S+/g, '<email>').slice(0, 220);
+const hostLabel = (h) => (h === FE ? 'fe' : /^pr-\d+\.cinemap\.space$/.test(h) ? h.split('.')[0] : /cinemap/.test(h) ? `cm:${h}` : /supabase/.test(h) ? 'supabase' : /tapnow/.test(h) ? `tn:${h.split('.')[0]}` : 'other');
+const pathCut = (u) => { try { const x = new URL(u); return { host: hostLabel(x.host), path: x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\/\d{5,}/g, '/<n>').replace(/\b[0-9a-f]{20,}\b/gi, '<hex>').slice(0, 90) }; } catch { return { host: '?', path: '?' }; } };
+const sec = () => Math.round((Date.now() - diagLog.t0) / 1000);
+if (DIAG) {
+  page.on('response', async (r) => {
+    const u = r.url(); const { host, path: p } = pathCut(u);
+    const interesting = /external-apps|cinemap|canvases\/<id>\/(access|share|clone|duplicate)|clone|duplicate/.test(p) || host.startsWith('pr-') || host.startsWith('cm:');
+    if (!interesting || /\.(js|css|png|jpg|webp|woff2?|svg|glb|bin|grd|json)$/.test(p) || diagLog.calls.length > 400) return;
+    let code = null; if (r.status() >= 300 && r.status() !== 304) { try { const b = await r.json(); code = typeof b?.code === 'string' ? b.code.slice(0, 40) : typeof b?.error?.code === 'string' ? b.error.code.slice(0, 40) : null; } catch {} }
+    diagLog.calls.push(`${sec()}s ${r.request().method()} ${host} ${p} ${r.status()}${code ? ' ' + code : ''}${r.frame() && r.frame() !== page.mainFrame() ? ' [frame]' : ''}`);
+  });
+  page.on('requestfailed', (r) => { const { host, path: p } = pathCut(r.url()); if (diagLog.failed.length < 80) diagLog.failed.push(`${sec()}s ${r.method()} ${host} ${p} ${scrub(r.failure()?.errorText)}`); });
+  const onConsole = (m) => { if (!['error', 'warning'].includes(m.type()) || diagLog.console.length > 150) return; diagLog.console.push(`${sec()}s ${m.type()} ${scrub(m.text())}`); };
+  page.on('console', onConsole);
+  page.on('pageerror', (e) => { if (diagLog.pageErrors.length < 40) diagLog.pageErrors.push(`${sec()}s ${scrub(e?.message)}`); });
+  ctx.on('page', (p) => p.on('console', onConsole));
 }
 
 try {
@@ -98,6 +123,27 @@ try {
   if (!ready) throw new Error('canvas never showed its nodes (not signed in within 30 min, or no access to this canvas)');
   log('canvas loaded, settling 25 s');
   await sleep(25000); await dismiss(page);
+  if (DIAG) {
+    // Watch the film set cards for up to PLAY_SECONDS (default 20 → at least 120 s here) and print what they show, then the logs.
+    const cards = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node')].filter((n) => /cinemap-world/.test(n.className) || n.querySelector('[data-testid^="cinemap-world"]')).slice(0, 6).map((n) => ({
+      testids: [...new Set([...n.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')).filter((t) => /cinemap|error|fail|copy|load|empty|retry/i.test(t)))].slice(0, 25),
+      iframes: [...n.querySelectorAll('iframe')].map((f) => { try { const x = new URL(f.src); return `${x.host.split('.')[0]}${x.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>')} ${x.searchParams.get('embed') || ''}`; } catch { return '?'; } }),
+      imgs: [...n.querySelectorAll('img')].map((i) => (i.complete ? (i.naturalWidth ? 'ok' : 'broken') : 'loading')).join(','),
+    }))).catch((e) => ({ error: e.message.slice(0, 80) }));
+    const until = Date.now() + Math.max(120, SECONDS) * 1000; result.cardTimeline = [];
+    while (Date.now() < until) { result.cardTimeline.push({ t: sec(), cards: await cards() }); await sleep(20000); }
+    // scene ids as the canvas first loaded vs later: changed = the copy (adopt) happened
+    const origSceneIds = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id));
+    result.cinemapNodes = cmNodes.list.map((n) => { const c = n.data.cinemap || {}; let oh = null; try { oh = c.origin ? new URL(c.origin).host : null; } catch {}
+      return { type: n.type, sceneChanged: n.type === 'cinemap-world' ? !origSceneIds.has(c.scene_id) : null, status: c.status ?? null, originHost: oh ? hostLabel(oh) : null, hasThumb: !!c.thumb_url, hasTurntable: !!(c.turntable_url || c.turntable_video_url), job: c.job_id ? 'yes' : 'no', error: scrub(c.error_code ?? c.failure_code ?? c.error ?? '') || null, clip: c.clip ? { state: c.clip.state, code: c.clip.code ?? null } : null }; });
+    // the node data as the canvas holds it now (the same overview read again)
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await sleep(25000);
+    result.afterReload = cmNodes.list.filter((n) => n.type === 'cinemap-world').map((n) => ({ status: n.data.cinemap?.status ?? null, sceneChanged: !origSceneIds.has(n.data.cinemap?.scene_id) }));
+    result.afterReloadCards = await cards();
+    Object.assign(result, { calls: diagLog.calls, failed: diagLog.failed, console: diagLog.console, pageErrors: diagLog.pageErrors });
+    await shot(page, 'diag');
+    throw Object.assign(new Error('diag done'), { done: true });
+  }
   if (process.env.MODE === 'clipinfo') {
     // Sway 11-28: what the shot cards say about their clips (state, code, the runner's reason), the groups per job. Ids cut to 8, no names,
     // URLs taken out of the reasons.
