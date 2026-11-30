@@ -194,6 +194,8 @@ try {
     const onCanvas = (() => { try { const u = new URL(page.url()); return u.host === FE && u.pathname.includes(`/p/${CANVAS}`); } catch { return false; } })();
     const nodes = onCanvas ? await page.locator('.react-flow__node').count().catch(() => 0) : 0;
     if (nodes > 0) { ready = true; break; }
+    // MODE=locked only: the canvas is up but shows no node (a viewport left off the nodes): fit the view once (F)
+    if (LOCKED && onCanvas && !result.fitted && Date.now() - (deadline - 3 * 60_000) > 40000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.fitted = true; await page.mouse.move(800, 500); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('pressed F (no nodes in view)', await page.locator('.react-flow__node').count().catch(() => -1)); }
     // signed in somewhere else on TapNow (home page): go back to the canvas, at most every 20 s
     try { const u = new URL(page.url()); if (u.host === FE && !onCanvas && !/login|auth/.test(u.pathname) && Date.now() - lastNudge > 20000) { lastNudge = Date.now(); await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); } } catch {}
     await sleep(3000);
