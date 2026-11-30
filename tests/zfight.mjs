@@ -298,11 +298,117 @@ async function surfaces(F, pose, top) {
   }, { pts: top.map((t) => ({ x: t.x, y: t.y })), scale: SCALE });
 }
 
-try {
-  await dec.goto('about:blank'); await dec.evaluate(decInstall);
-  if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
-  await page.goto(`https://${CM}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
-  await sleep(4000);
+// ---- CM-1025 #2301 check (11-30): MODE tokens: kinds = the worlds holding the kinds the coplanar scan flagged worst; both = classroom + those;
+// zfixoff = open worlds with ?zfix=off (only kinds built in this page are left untreated: server-built kinds stay treated); var:<name> = the
+// label of this run's variant (before | on | off), used to keep close-ups and geometry sums on this Mac and compare them with other variants'.
+const KINDS = /\bkinds\b|\bboth\b/.test(MODE), CLASS = !/\bkinds\b/.test(MODE) || /\bboth\b/.test(MODE);
+const ZOFF = /zfixoff/.test(MODE);
+const VAR = /var:([a-z0-9]+)/i.exec(MODE)?.[1] ?? (ZOFF ? 'off' : 'on');
+const CLOSE = path.join(os.homedir(), '.film-set-e2e', 'zfight-close'); fs.mkdirSync(CLOSE, { recursive: true }); // close-ups and sums, Mac only
+const KEEPK = path.join(os.homedir(), '.film-set-e2e', 'zfight-kinds.json');
+const TARGETS = ['in_hall', 'in_mezzanine', 'in_colonnade', 'in_grand_stair', 'p_eu_haussmann'];
+const worldUrl = (id) => `https://${CM}/p/${id}${STUDIO ? (ZOFF ? '?zfix=off' : '') : `?embed=node&theme=dark&node_contract=1${ZOFF ? '&zfix=off' : ''}`}`;
+
+/** in the editor frame: object helpers for a kind (poses next to its longest walls, a geometry sum, close-up poses), remote / local builds */
+function installKinds() {
+  const W = window.__workshop, Z = window.__zf, cam = W.camera; const V3 = cam.position.constructor, M4 = cam.matrixWorld.constructor;
+  const ownerOf = (m) => { for (let a = m; a; a = a.parent) { const o = a.userData?.obj; if (o) return [o, o.g?.isObject3D ? o.g : a]; } return [null, null]; }; // root = the object's group (meshes carry userData.obj)
+  const kidOf = (o) => String(o?.kind?.id ?? o?.kind ?? '');
+  Z.builds = () => { // objects in the world by where their kind builds (remote = server, already treated; local = this page, ?zfix=off applies)
+    const seen = new Set(); let remote = 0, local = 0, pending = 0; const per = {};
+    W.scene.traverse((m) => { if (m.userData?.remotePending) pending++; const o = m.userData?.obj; if (!o || seen.has(o)) return; seen.add(o); const k = o.kind; const r = !!(k?.build?.__remote); if (r) remote++; else local++; const id = kidOf(o); if (/^(in_|p_eu_haussmann)/.test(id)) per[id] = r ? 'remote' : 'local'; });
+    return { objects: seen.size, remote, local, pending, targets: per };
+  };
+  Z.inst = (kid) => { // the biggest instance of a kind: its root, its meshes, a rigid frame (rotation + position) and its box in that frame
+    const by = new Map();
+    for (const m of Z.meshes()) { if (m.isInstancedMesh || !Z.effVis(m)) continue; const [o, root] = ownerOf(m); if (!o || kidOf(o) !== kid) continue; let e = by.get(o); if (!e) by.set(o, (e = { o, root, meshes: [] })); e.meshes.push(m); }
+    let best = null;
+    for (const e of by.values()) {
+      const Rg = new M4().extractRotation(e.root.matrixWorld).copyPosition(e.root.matrixWorld), inv = Rg.clone().invert(); const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9], c = new V3(), Mm = new M4();
+      for (const m of e.meshes) { const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox(); const bb = g.boundingBox; if (!bb) continue; Mm.multiplyMatrices(inv, m.matrixWorld);
+        for (const x of [bb.min.x, bb.max.x]) for (const y of [bb.min.y, bb.max.y]) for (const z of [bb.min.z, bb.max.z]) { c.set(x, y, z).applyMatrix4(Mm); const a = c.toArray(); for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], a[k]); mx[k] = Math.max(mx[k], a[k]); } } }
+      const vol = (mx[0] - mn[0]) * (mx[2] - mn[2]); if (!best || vol > best.vol) best = { ...e, Rg, inv, mn, mx, vol };
+    }
+    if (best) best.count = by.size; return best;
+  };
+  Z.geoSum = (kid) => { // a sum over the instance's vertices in its own frame (the same build gives the same sum; a 2.5 mm move changes it)
+    const I = Z.inst(kid); if (!I) return null; let s = 0, n = 0; const c = new V3(), Mm = new M4();
+    for (const m of I.meshes) { const pos = m.geometry.attributes.position; Mm.multiplyMatrices(I.inv, m.matrixWorld); for (let i = 0; i < pos.count; i++) { c.fromBufferAttribute(pos, i).applyMatrix4(Mm); s += Math.abs(c.x) + Math.abs(c.y) * 3 + Math.abs(c.z) * 7; n++; } }
+    return { sum: +s.toFixed(3), verts: n, meshes: I.meshes.length };
+  };
+  /** poses along the longest sides: interior kinds from inside (inw in from the wall), others from outside (out from the face); floor by a ray down */
+  Z.kindPoses = (kid) => {
+    const I = Z.inst(kid); if (!I) return null; const { Rg, mn, mx } = I; const inside = /^in_/.test(kid);
+    const alongX = mx[0] - mn[0] >= mx[2] - mn[2]; const ax = alongX ? 0 : 2, cx = alongX ? 2 : 0; const L = mx[ax] - mn[ax], Wd = mx[cx] - mn[cx];
+    const W2 = (l) => new V3(l[0], l[1], l[2]).applyMatrix4(Rg).toArray();
+    const floorAt = (lp) => { const o = W2([lp[0], mn[1] + 2.2, lp[2]]), d = new V3(0, -1, 0).transformDirection(Rg).toArray(); const h = Z.castRay(o, d, I.meshes, 4).find((x) => x.ny > 0.7); return h ? mn[1] + 2.2 - h.dist : mn[1]; };
+    const mk = (side, end, { eye = 1.0, off = inside ? 0.8 : 1.4, lookY = 0.4, lookOff = 0.3, along = 0.8 } = {}) => {
+      const sgn = side ? -1 : 1, wallC = side ? mx[cx] : mn[cx]; const c0 = wallC + sgn * (inside ? off : -off), cl = wallC + sgn * (inside ? lookOff : -lookOff);
+      const a0 = end ? mx[ax] - along : mn[ax] + along, a1 = end ? mn[ax] + 0.3 : mx[ax] - 0.3; const p = [0, 0, 0], t = [0, 0, 0]; p[ax] = a0; p[cx] = c0; t[ax] = a1; t[cx] = cl;
+      const fy = inside ? floorAt(p) : mn[1]; p[1] = fy + eye; t[1] = fy + lookY; const u = [0, 0, 0]; u[ax] = end ? -1 : 1;
+      return { P: W2(p), T: W2(t), U: new V3(u[0], u[1], u[2]).transformDirection(Rg).toArray(), floor: +fy.toFixed(3) };
+    };
+    /** close-ups: 0.5 m from a wall, at its base (mouldings, column bases, skirting) and at 1 m (linings, sills) */
+    const close = []; for (const side of [0, 1]) for (const fr of [0.3, 0.6]) for (const [ey, ly] of [[0.45, 0.12], [1.15, 0.95]]) {
+      const sgn = side ? -1 : 1, wallC = side ? mx[cx] : mn[cx]; const p = [0, 0, 0], t = [0, 0, 0]; p[ax] = t[ax] = mn[ax] + L * fr; p[cx] = wallC + sgn * (inside ? 0.55 : -0.7); t[cx] = wallC;
+      const fy = inside ? floorAt(p) : mn[1]; p[1] = fy + ey; t[1] = fy + ly; close.push({ tag: `s${side}f${fr * 10}y${ey < 1 ? 'lo' : 'hi'}`, P: W2(p), T: W2(t) });
+    }
+    return { count: I.count, len: +L.toFixed(2), wid: +Wd.toFixed(2), h: +(mx[1] - mn[1]).toFixed(2), inside, poses: [{ tag: 'a', ...mk(0, 0) }, { tag: 'b', ...mk(1, 1) }, { tag: 'eye', ...mk(0, 1, { eye: 1.6, lookY: 0.8 }) }], close };
+  };
+  /** classroom close-ups along the window wall: 0.6 m in, at 1.1 m looking at the sill / lining height, at 0.45 m looking at the wall base */
+  Z.roomClose = () => { const N = Z.near(); if (!N.list.length) return []; const out = []; for (const fr of [0.2, 0.4, 0.6, 0.8]) for (const [ey, ly] of [[0.45, 0.1], [1.1, 0.9]]) { const P = N.loc(N.L * fr, 0.6, ey).toArray(), T = N.loc(N.L * fr, 0, ly).toArray(); out.push({ tag: `f${fr * 10}y${ey < 1 ? 'lo' : 'hi'}`, P, T }); } return out; };
+  return 'ok';
+}
+
+/** decoder: luma difference of two PNGs (stored close-ups of two variants) */
+function decDiff() {
+  window.__dz.diff = async (a, b) => {
+    const lum = async (b64) => { const bm = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()); const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bm, 0, 0); const d = g.getImageData(0, 0, bm.width, bm.height).data, L = new Uint8Array(bm.width * bm.height); for (let i = 0; i < L.length; i++) L[i] = (0.2126 * d[4 * i] + 0.7152 * d[4 * i + 1] + 0.0722 * d[4 * i + 2]) | 0; return { L, w: bm.width, h: bm.height }; };
+    const A = await lum(a), B = await lum(b); if (A.w !== B.w || A.h !== B.h) return { size: 'differs' };
+    let s = 0, n24 = 0, n48 = 0; const N = A.L.length; for (let i = 0; i < N; i++) { const d = Math.abs(A.L[i] - B.L[i]); s += d; if (d >= 24) n24++; if (d >= 48) n48++; }
+    return { mean: +(s / N).toFixed(2), pm24: +((1000 * n24) / N).toFixed(2), pm48: +((1000 * n48) / N).toFixed(2) };
+  };
+}
+
+/** opens a world: times to the editor, to the kit queue settled, to no server build pending; the frame's /api/engine/ fetches */
+async function openWorld(id) {
+  const t0 = Date.now();
+  await page.goto(worldUrl(id), { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+  const F = await editorFrame(120000); if (!F) return { F: null, timing: { editor: null } };
+  const tEditor = Date.now() - t0;
+  await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
+  const tKits = Date.now() - t0;
+  // server builds: wait until no placeholder is pending (or 90 s)
+  const until = Date.now() + 90000; let pend = -1;
+  while (Date.now() < until) { pend = await F.evaluate(() => { let n = 0; window.__workshop.scene.traverse((m) => { if (m.userData?.remotePending) n++; }); return n; }).catch(() => -1); if (pend === 0) break; await sleep(500); }
+  const tBuilt = Date.now() - t0;
+  const eng = await F.evaluate(() => { const E = performance.getEntriesByType('resource').filter((e) => /\/api\/engine\/kinds?\b/.test(e.name)); const d = E.map((e) => e.duration).sort((a, b) => a - b); return { n: E.length, browserCached: E.filter((e) => e.transferSize === 0 && e.decodedBodySize > 0).length, p50: Math.round(d[d.length >> 1] ?? 0), max: Math.round(d[d.length - 1] ?? 0), sum: Math.round(d.reduce((a, b) => a + b, 0)), lastEnd: Math.round(Math.max(0, ...E.map((e) => e.responseEnd))) }; }).catch(() => null);
+  return { F, timing: { editor: tEditor, kits: tKits, built: tBuilt, pendingLeft: pend, engine: eng } };
+}
+
+/** close-ups: screenshot each pose (kept on this Mac, by world label / variant), compared with the other variants' stored shots */
+async function closeups(F, label, shots, clip) {
+  const out = {};
+  for (const s of shots) {
+    await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: s.P, T: s.T }); await sleep(900);
+    await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: s.P, T: s.T }); await sleep(500);
+    const file = path.join(CLOSE, `${label}-${s.tag}-${VAR}.png`); const buf = await page.screenshot({ clip, type: 'png', timeout: 30000 }).catch(() => null); if (!buf) continue; fs.writeFileSync(file, buf);
+    fs.writeFileSync(path.join(OUT, `close-${label}-${s.tag}.png`), buf);
+    const cmp = {};
+    for (const v of ['before', 'on', 'off']) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-${s.tag}-${v}.png`); if (!fs.existsSync(f2)) continue; cmp[v] = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: buf.toString('base64'), b: fs.readFileSync(f2).toString('base64') }).catch((e) => scrub(e?.message)); }
+    out[s.tag] = cmp;
+  }
+  return out;
+}
+
+/** a geometry sum kept per variant on this Mac; logs only whether it equals the other variants' */
+function sumCompare(label, g) {
+  if (!g) return null; const f = path.join(CLOSE, `${label}-sum-${VAR}.json`); fs.writeFileSync(f, JSON.stringify(g)); const out = { verts: g.verts };
+  for (const v of ['before', 'on', 'off']) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-sum-${v}.json`); if (!fs.existsSync(f2)) continue; const o = JSON.parse(fs.readFileSync(f2, 'utf8')); out[v] = o.verts !== g.verts ? 'verts differ' : Math.abs(o.sum - g.sum) < 1e-3 ? 'same' : `moved (|d| ${Math.abs(o.sum - g.sum).toFixed(3)})`; }
+  return out;
+}
+
+async function classroomFlow() {
   // the classroom world: kept from an earlier run, else the account's worlds whose name says classroom, else whose saved file has a classroom preset
   let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {}
   const found = await page.evaluate(async (kept) => {
@@ -323,19 +429,22 @@ try {
 
   let F = null, pose = null;
   for (const [k, id] of found.ids.entries()) {
-    await page.goto(`https://${CM}/p/${id}${STUDIO ? '' : '?embed=node&theme=dark&node_contract=1'}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
-    F = await editorFrame(90000); if (!F) { log('candidate', k, 'no editor'); continue; }
-    await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
+    const ow = await openWorld(id); F = ow.F; if (!F) { log('candidate', k, 'no editor'); continue; }
     await sleep(8000); await dismiss(page);
-    result.inst = await F.evaluate(install); result.fixes = await F.evaluate(installFixes); log('install', JSON.stringify(result.inst), JSON.stringify(result.fixes));
+    result.inst = await F.evaluate(install); result.fixes = await F.evaluate(installFixes); await F.evaluate(installKinds); log('install', JSON.stringify(result.inst), JSON.stringify(result.fixes));
     pose = await F.evaluate(() => window.__zf.pose({ end: 0 }));
     log('candidate', k, 'window wall', JSON.stringify(pose && { allWins: pose.allWins, win: pose.win, wall: pose.wall, len: pose.len, kind: pose.kind, aps: pose.aps, floorY: pose.floorY, cutH: pose.cutH, h: pose.h, t: pose.t }));
-    if (pose && pose.win >= 1) { fs.writeFileSync(KEEP, id + '\n'); result.pick = k; result.lite = await F.evaluate(() => ({ nodeLite: !!window.__nodeLite, idle: !!window.__nodeIdle, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return 'err'; } })(), look: !!window.__director?.filmLook })).catch(() => null); log('page', JSON.stringify(result.lite)); break; }
+    if (pose && pose.win >= 1) {
+      fs.writeFileSync(KEEP, id + '\n'); result.pick = k; result.lite = await F.evaluate(() => ({ nodeLite: !!window.__nodeLite, idle: !!window.__nodeIdle, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return 'err'; } })(), look: !!window.__director?.filmLook })).catch(() => null); log('page', JSON.stringify(result.lite));
+      result.classTiming = ow.timing; log('classroom timing', VAR, JSON.stringify(ow.timing));
+      result.classBuilds = await F.evaluate(() => window.__zf.builds()); log('classroom builds', JSON.stringify(result.classBuilds));
+      result.classSum = sumCompare('C', await F.evaluate(() => window.__zf.geoSum('in_room'))); log('classroom in_room geometry vs other variants', JSON.stringify(result.classSum));
+      break;
+    }
     pose = null;
   }
   if (!pose) throw new Error('no classroom world with a window wall opened');
   result.strip = await F.evaluate(() => window.__zf.strip()); log('strip', JSON.stringify(result.strip));
-  result.edge = await F.evaluate(() => window.__zf.edge()); log('soft edge', JSON.stringify(result.edge));
   const clip = await canvasClip(F);
   result.clip = { w: clip.width, h: clip.height };
 
@@ -353,7 +462,7 @@ try {
     const asIs = await measure(F, P, clip, { name: `${ps.tag}-asis` });
     asIs.edgeOps = await F.evaluate(() => window.__zf.recEdge(false)); asIs.via = await F.evaluate(() => window.__zf.via);
     const depthAt = await F.evaluate(() => window.__zf.depth());
-    log(ps.tag, 'as is', JSON.stringify({ via: asIs.via, edgeOps: asIs.edgeOps, still: asIs.still, rate: asIs.moving.rate, changeRate: asIs.moving.changeRate, px1: asIs.moving.px1, px3: asIs.moving.px3, drift: asIs.drift, depth: depthAt }));
+    log(ps.tag, 'as is', VAR, JSON.stringify({ via: asIs.via, edgeOps: asIs.edgeOps, still: asIs.still, rate: asIs.moving.rate, changeRate: asIs.moving.changeRate, px1: asIs.moving.px1, px3: asIs.moving.px3, drift: asIs.drift, depth: depthAt }));
     log(ps.tag, 'as is map (per mille of pixel-steps, 16 x 10)', JSON.stringify(asIs.moving.map));
     const surf = await surfaces(F, P, asIs.moving.top);
     log(ps.tag, 'surfaces', JSON.stringify(surf));
@@ -370,5 +479,65 @@ try {
       result.runs[ps.tag].fix = { applied: ap, ...fixed, moving: { ...fixed.moving, top: undefined } };
     }
   }
+  const shots = await F.evaluate(() => window.__zf.roomClose());
+  result.classClose = await closeups(F, 'C', shots, clip); log('classroom close-ups vs other variants (mean luma diff, per mille px >= 24 / >= 48)', JSON.stringify(result.classClose));
+}
+
+async function kindsFlow() {
+  // worlds holding the target kinds: kept from an earlier run (same labels across variants), else a scan of the account's saved worlds
+  let kept = null; try { kept = JSON.parse(fs.readFileSync(KEEPK, 'utf8')); } catch {}
+  let picks = kept?.length ? kept : null;
+  if (!picks) {
+    const scan = await page.evaluate(async (TG) => {
+      const r = await fetch('/api/scenes?limit=300', { credentials: 'include' }); if (r.status !== 200) return { status: r.status, rows: [] };
+      const rows = (await r.json())?.data ?? []; const out = []; const t0 = performance.now(); let read = 0;
+      for (let i = 0; i < rows.length && performance.now() - t0 < 150000; i += 6) {
+        await Promise.all(rows.slice(i, i + 6).map(async (x) => { try { const t = await (await fetch(`/api/scenes?id=${x.id}`, { credentials: 'include' })).text(); read++; const hits = {}; let tot = 0; for (const k of TG) { const n = t.split(`"${k}"`).length - 1; if (n) { hits[k] = n; tot += n; } } if (tot) out.push({ id: x.id, hits, tot, bytes: t.length }); } catch {} }));
+      }
+      return { status: 200, total: rows.length, read, out };
+    }, TARGETS);
+    log('kinds scan', JSON.stringify({ status: scan.status, total: scan.total, read: scan.read, withTargets: scan.out?.length ?? 0 }));
+    // greedy: cover each target kind once, the world with the most hits for it first; at most 3 worlds
+    const left = new Set(TARGETS); picks = [];
+    const cand = (scan.out ?? []).slice().sort((a, b) => b.tot - a.tot);
+    while (left.size && picks.length < 3) { let best = null, bc = 0; for (const c of cand) { if (picks.some((p) => p.id === c.id)) continue; const cov = Object.keys(c.hits).filter((k) => left.has(k)).length; if (cov > bc) { bc = cov; best = c; } } if (!best) break; picks.push({ id: best.id, hits: best.hits, bytes: best.bytes }); for (const k of Object.keys(best.hits)) left.delete(k); }
+    if (picks.length) fs.writeFileSync(KEEPK, JSON.stringify(picks));
+  }
+  result.kindWorlds = picks.map((p, i) => ({ label: `W${i + 1}`, hits: p.hits, kb: Math.round((p.bytes ?? 0) / 1024) }));
+  log('kind worlds', JSON.stringify(result.kindWorlds));
+  if (!picks.length) throw new Error('no world with the target kinds');
+  result.kinds = {};
+  for (const [i, pk] of picks.entries()) {
+    const label = `W${i + 1}`; const R = (result.kinds[label] = {});
+    const ow = await openWorld(pk.id); const F = ow.F; R.timing = ow.timing; log(label, 'timing', VAR, JSON.stringify(ow.timing));
+    if (!F) { R.error = 'no editor'; continue; }
+    await sleep(6000); await dismiss(page);
+    await F.evaluate(install); await F.evaluate(installKinds);
+    R.builds = await F.evaluate(() => window.__zf.builds()); log(label, 'builds', JSON.stringify(R.builds));
+    const clip = await canvasClip(F);
+    for (const kid of Object.keys(pk.hits).filter((k) => TARGETS.includes(k))) {
+      const KP = await F.evaluate((k) => window.__zf.kindPoses(k), kid); if (!KP) { log(label, kid, 'not in the scene'); continue; }
+      const lab = `${label}-${kid}`; const S = (R[kid] = { count: KP.count, len: KP.len, wid: KP.wid, h: KP.h, inside: KP.inside });
+      S.geometry = sumCompare(lab, await F.evaluate((k) => window.__zf.geoSum(k), kid)); log(lab, 'shape', JSON.stringify({ count: KP.count, len: KP.len, wid: KP.wid, h: KP.h, inside: KP.inside }), 'geometry vs other variants', JSON.stringify(S.geometry));
+      S.sweeps = {};
+      for (const ps of KP.poses) {
+        const m = await measure(F, ps, clip, { step: 0.006, name: `${lab}-${ps.tag}` });
+        S.sweeps[ps.tag] = { rate: m.moving.rate, changeRate: m.moving.changeRate, px1: m.moving.px1, px3: m.moving.px3, still: m.still.rate, drift: m.drift };
+        log(lab, 'sweep', ps.tag, VAR, JSON.stringify(S.sweeps[ps.tag]));
+        if (m.moving.rate > 30) { const surf = await surfaces(F, ps, m.moving.top.slice(0, 80)); S.sweeps[ps.tag].under = surf.under.slice(0, 5).map((u) => ({ k: u.k.replace(/\|[^|]*\|/, '|'), n: u.n, gaps: u.gaps })); log(lab, 'sweep', ps.tag, 'surfaces', JSON.stringify(S.sweeps[ps.tag].under)); }
+      }
+      S.close = await closeups(F, lab, KP.close, clip); log(lab, 'close-ups vs other variants', JSON.stringify(S.close));
+    }
+  }
+}
+
+try {
+  await dec.goto('about:blank'); await dec.evaluate(decInstall); await dec.evaluate(decDiff);
+  if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
+  await page.goto(`https://${CM}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+  await sleep(4000);
+  result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS);
+  if (CLASS) { try { await classroomFlow(); } catch (e) { result.classError = scrub(e?.message || e); log('CLASSROOM ERROR', result.classError); } }
+  if (KINDS) { try { await kindsFlow(); } catch (e) { result.kindsError = scrub(e?.message || e); log('KINDS ERROR', result.kindsError); } }
 } catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); }
 finally { result.pageErrors = pageErr; save(); await ctx.close(); }
