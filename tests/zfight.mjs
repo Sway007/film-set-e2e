@@ -489,7 +489,11 @@ async function classroomFlow() {
 
 async function kindsFlow() {
   // worlds holding the target kinds: kept from an earlier run (same labels across variants), else a scan of the account's saved worlds
-  let kept = null; try { kept = JSON.parse(fs.readFileSync(KEEPK, 'utf8')); } catch {}
+  // MODE wide: every world with any target kind (up to 3; the greedy W1 kept first, so W1 stays the same world), kept in its own file;
+  // from:<n> skips the worlds labelled below W<n> (already measured)
+  const WIDE = /\bwide\b/.test(MODE), FROM = +(/from:(\d)/.exec(MODE)?.[1] ?? 1);
+  const KF = WIDE ? KEEPK.replace(/\.json$/, '-wide.json') : KEEPK;
+  let kept = null; try { kept = JSON.parse(fs.readFileSync(KF, 'utf8')); } catch {}
   let picks = kept?.length ? kept : null;
   if (!picks) {
     const scan = await page.evaluate(async (TG) => {
@@ -504,8 +508,10 @@ async function kindsFlow() {
     // greedy: cover each target kind once, the world with the most hits for it first; at most 3 worlds
     const left = new Set(TARGETS); picks = [];
     const cand = (scan.out ?? []).slice().sort((a, b) => b.tot - a.tot);
+    log('kinds candidates (by hits, labels only)', JSON.stringify(cand.map((c, i) => ({ c: `C${i + 1}`, hits: c.hits, kb: Math.round(c.bytes / 1024) }))));
+    if (WIDE) { let g = null; try { g = JSON.parse(fs.readFileSync(KEEPK, 'utf8'))?.[0]?.id; } catch {} const first = cand.find((c) => c.id === g); picks = [first, ...cand.filter((c) => c !== first)].filter(Boolean).slice(0, 3).map((c) => ({ id: c.id, hits: c.hits, bytes: c.bytes })); left.clear(); log('wide: W1 is the greedy W1', !!first); }
     while (left.size && picks.length < 3) { let best = null, bc = 0; for (const c of cand) { if (picks.some((p) => p.id === c.id)) continue; const cov = Object.keys(c.hits).filter((k) => left.has(k)).length; if (cov > bc) { bc = cov; best = c; } } if (!best) break; picks.push({ id: best.id, hits: best.hits, bytes: best.bytes }); for (const k of Object.keys(best.hits)) left.delete(k); }
-    if (picks.length) fs.writeFileSync(KEEPK, JSON.stringify(picks));
+    if (picks.length) fs.writeFileSync(KF, JSON.stringify(picks));
   }
   result.kindWorlds = picks.map((p, i) => ({ label: `W${i + 1}`, hits: p.hits, kb: Math.round((p.bytes ?? 0) / 1024) }));
   log('kind worlds', JSON.stringify(result.kindWorlds));
@@ -513,6 +519,7 @@ async function kindsFlow() {
   result.kinds = {};
   if (/\btiming\b/.test(MODE)) { result.reopen = []; for (let r = 0; r < 3; r++) { const ow = await openWorld(picks[0].id); result.reopen.push(ow.timing); log('W1 reopen', r, VAR, JSON.stringify(ow.timing)); } }
   for (const [i, pk] of picks.entries()) {
+    if (i + 1 < FROM) continue;
     const label = `W${i + 1}`; const R = (result.kinds[label] = {});
     const ow = await openWorld(pk.id); const F = ow.F; R.timing = ow.timing; log(label, 'timing', VAR, JSON.stringify(ow.timing));
     if (!F) { R.error = 'no editor'; continue; }
