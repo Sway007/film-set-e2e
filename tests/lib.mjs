@@ -127,8 +127,10 @@ export async function focusBySearch(page, text) {
 export async function typeIntoEmptyCard(page, sentence) {
   const card = page.locator('[data-testid="cinemap-world-empty"]').last();
   await card.scrollIntoViewIfNeeded({ timeout: 60000 }).catch(() => {});
-  const own = card.getByText(/describe the scene yourself/i);
+  // 'or describe the scene yourself' (11-23) / 'Describe a scene yourself' (preview a01d942): the cover's write target
+  const own = card.locator('.u5-target__write').or(card.getByText(/describe (the|a) scene yourself/i));
   if (await own.count().catch(() => 0)) { await own.first().click({ timeout: 60000 }); await sleep(1500); log('cover: describe it myself'); }
   const box = page.locator('[data-testid="cinemap-world-empty-brief"]').last();
-  await box.click({ timeout: 60000 }); await box.fill(sentence, { timeout: 60000 });
+  await box.click({ timeout: 20000 }).catch(async () => { log('brief click covered; focusing it'); await box.focus({ timeout: 20000 }); });
+  await box.fill(sentence, { timeout: 60000 });
 }
