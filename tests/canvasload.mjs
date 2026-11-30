@@ -176,8 +176,12 @@ try {
   const url = `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}${AGENT_ENV ? `&agent_team=project&agent_env=${AGENT_ENV}` : ''}`;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
   log('opened the canvas — sign in to Vercel and TapNow in this window if asked; the test waits up to 30 min');
-  const deadline = Date.now() + 30 * 60_000; let ready = false, lastNudge = 0;
+  const deadline = Date.now() + (LOCKED ? 6 : 30) * 60_000; let ready = false, lastNudge = 0, lastWhere = 0;
   while (Date.now() < deadline) {
+    if (Date.now() - lastWhere > 45000) { lastWhere = Date.now(); const w = await page.evaluate(() => { const b = document.body?.innerText || ''; return { ready: document.readyState, iframes: document.querySelectorAll('iframe').length, nodes: document.querySelectorAll('.react-flow__node').length, canvasEls: document.querySelectorAll('canvas').length, textLen: b.length,
+        signIn: /log ?in|sign ?in|登录|注册/i.test(b), vercel: /vercel/i.test(b), notFound: /404|not found|找不到|不存在/i.test(b), noAccess: /no access|permission|无权|没有权限|request access|申请/i.test(b), loading: /loading|加载中/i.test(b), testids: [...new Set([...document.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')))].slice(0, 25) }; }).catch((e) => ({ error: e.message.slice(0, 60) }));
+      let where = '?'; try { const u = new URL(page.url()); where = `${hostLabel(u.host)}${u.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').slice(0, 40)}`; } catch {}
+      log('waiting for the canvas', where, JSON.stringify(w)); if (LOCKED) await shot(page, `l-wait-${Math.round((Date.now() - deadline) / 1000)}`); }
     const onCanvas = (() => { try { const u = new URL(page.url()); return u.host === FE && u.pathname.includes(`/p/${CANVAS}`); } catch { return false; } })();
     const nodes = onCanvas ? await page.locator('.react-flow__node').count().catch(() => 0) : 0;
     if (nodes > 0) { ready = true; break; }
