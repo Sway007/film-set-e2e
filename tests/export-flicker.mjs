@@ -16,7 +16,7 @@ import { FE, BFF, OUT, launch, signIn, dismiss, sleep, log, result, save, shot }
 
 const CM = process.env.CM_HOST || 'pr-11305.cinemap.space';
 const SPAN = Math.max(1, Math.min(6, Number(process.env.PLAY_SECONDS || 3) || 3)); // seconds of the shot exported per variant
-const ONLY = (process.env.MODE && process.env.MODE !== 'frame' ? process.env.MODE : 'a,b,c0,c1,e,a2').split(',').map((s) => s.trim()).filter(Boolean);
+const ONLY = (process.env.MODE && !['frame', 'scan', 'find'].includes(process.env.MODE) ? process.env.MODE : 'a,b,c0,c1,e,a2').split(',').map((s) => s.trim()).filter(Boolean);
 const KEEP = path.join(os.homedir(), '.film-set-e2e', 'export-flicker-scene.txt'); // the chosen world, kept on this Mac only
 const scrub = (s) => String(s ?? '').replace(/https?:\/\/\S+/g, '<url>').replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>').replace(/\b[0-9a-f]{16,}\b/gi, '<hex>').slice(0, 240);
 
@@ -32,6 +32,25 @@ function instrument() {
   X.ev = newEv(); X.reset = () => { X.ev = newEv(); };
   const sc = () => { const c = sun.shadow.camera; return `${r1(c.left)}|${r1(c.right)}|${r1(c.top)}|${r1(c.bottom)}|${r1(c.near)}|${r1(c.far)}|${r1(sun.position.x)},${r1(sun.position.y)},${r1(sun.position.z)}|${r1(sun.target.position.x)},${r1(sun.target.position.y)},${r1(sun.target.position.z)}`; };
   X.sc = sc;
+  // light / interior state at the moment of a render (4.4: interior/index.js pins 145-215 and director look.js windowAim / roomNow)
+  const r3 = (v) => Math.round(v * 1000) / 1000, v3 = (v) => (v ? `${r3(v.x)},${r3(v.y)},${r3(v.z)}` : null);
+  const _d = { x: 0, y: 0, z: 0 };
+  X.snap = () => {
+    const hs = []; W.scene.traverse?.((o) => { if (o.isHemisphereLight) hs.push(o); });
+    const dx = sun.position.x - sun.target.position.x, dy = sun.position.y - sun.target.position.y, dz = sun.position.z - sun.target.position.z, dl = Math.hypot(dx, dy, dz) || 1;
+    _d.x = dx / dl; _d.y = dy / dl; _d.z = dz / dl;
+    const A = W.ambience, Ld = A?.light?.dir;
+    let tune = null; try { tune = window.__interior?.light?.tuning ?? null; } catch {}
+    let probe = null; W.scene.traverse?.((o) => { if (o.isLightProbe && !probe) probe = o; });
+    return {
+      exp: r3(R.toneMappingExposure), hemiN: hs.length, hemiI: hs.map((h) => r3(h.intensity)).join('|'), hemiC: hs.map((h) => h.color.getHexString()).join('|'),
+      sunDir: v3(_d), sunI: r3(sun.intensity), sunC: sun.color.getHexString(), ambDir: v3(Ld), probeI: probe ? r3(probe.intensity) : null,
+      mode: (() => { try { return window.__interior?.mode ?? null; } catch { return null; } })(), hemiK: tune?.hemiK ?? null, expK: tune?.expK ?? null,
+      mainCam: v3(W.camera.position), tgt: v3(W.controls?.target), smNeeds: !!R.shadowMap?.needsUpdate, smAuto: !!R.shadowMap?.autoUpdate, smSig: sc(),
+      fog: W.scene.fog ? `${r3(W.scene.fog.near)}|${r3(W.scene.fog.far)}|${W.scene.fog.color?.getHexString?.()}` : null, bg: W.scene.background?.isColor ? W.scene.background.getHexString() : null,
+    };
+  };
+  // count calls of the ambience aim (whatever function is installed there) per exported frame without wrapping it (look.js compares A.aim === aimFn)
   // main loop frames: every rAF callback batch
   const raf = window.requestAnimationFrame.bind(window); let lastT = -1;
   window.requestAnimationFrame = (cb) => raf((t) => { if (X.on && t !== lastT) { lastT = t; X.ev.rafs++; } return cb(t); });
@@ -40,6 +59,7 @@ function instrument() {
   let curCam = null;
   R.render = function (scene, cam, ...rest) {
     if (X.on && scene === W.scene) { if (cam === W.camera) X.ev.mainRenders++; else if (cam?.isPerspectiveCamera) X.ev.exportRenders++; else X.ev.otherRenders++; }
+    if (X.on && scene === W.scene) { try { const st = X.snap(); if (cam === W.camera) { X.ev.rm = st; } else if (cam?.isPerspectiveCamera) { X.ev.rxN = (X.ev.rxN || 0) + 1; if (!X.ev.rx0) X.ev.rx0 = st; X.ev.rx = st; } } catch (e) { if (X.errs.length < 5) X.errs.push('snap ' + String(e?.message).slice(0, 60)); } }
     const prev = curCam; curCam = scene === W.scene ? cam : prev;
     try { return render0(scene, cam, ...rest); } finally { curCam = prev; }
   };
@@ -67,7 +87,8 @@ function instrument() {
     f.sunI = r1(sun.intensity, 1000); f.fog = W.scene.fog ? `${r1(W.scene.fog.near)}|${r1(W.scene.fog.far)}` : null;
     try { f.interior = window.__interior?.mode ?? null; } catch { f.interior = null; }
     f.film = !!W.ambience?.film; f.aimFn = typeof W.ambience?.aim === 'function';
-    f.ev = { ...X.ev, smMain: X.ev.smMain.length, smExport: X.ev.smExport.length, smExportSigs: [...new Set(X.ev.smExport)], smMainSigs: [...new Set(X.ev.smMain)] };
+    f.rx = X.ev.rx ?? null; f.rx0 = X.ev.rx0 ?? null; f.rm = X.ev.rm ?? null; f.rxN = X.ev.rxN ?? 0;
+    f.ev = { ...X.ev, rx: undefined, rx0: undefined, rm: undefined, smMain: X.ev.smMain.length, smExport: X.ev.smExport.length, smExportSigs: [...new Set(X.ev.smExport)], smMainSigs: [...new Set(X.ev.smMain)] };
     X.ev = newEv();
     X.frames.push(f);
   };
@@ -118,6 +139,8 @@ function flatStats(f) {
   o.sc = f.sc; o.exp = f.exp; o.sunI = f.sunI; o.fog = f.fog; o.interior = f.interior; o.smAuto = f.smAuto; o.smNeeds = f.smNeeds;
   o['ev.rafs'] = f.ev.rafs; o['ev.mainRenders'] = f.ev.mainRenders; o['ev.exportRenders'] = f.ev.exportRenders; o['ev.smMain'] = f.ev.smMain; o['ev.smExport'] = f.ev.smExport; o['ev.yields'] = f.ev.yields;
   o['ev.smExportSigN'] = f.ev.smExportSigs.length; o['ev.smExportSig0'] = f.ev.smExportSigs[0] ?? null; o['ev.smMainSig0'] = f.ev.smMainSigs[0] ?? null;
+  for (const [pre, obj] of [['rx.', f.rx], ['rx0.', f.rx0], ['rm.', f.rm]]) put(pre, obj);
+  o.rxN = f.rxN;
   o['ev.exportSigVsFinal'] = f.ev.smExportSigs.length ? f.ev.smExportSigs.every((s) => s === f.sc) : null;
   return o;
 }
@@ -135,17 +158,17 @@ function summarise(frames, cells) {
   for (const k of keys) {
     const vals = frames.map((f) => flatStats(f)[k]);
     const uniq = [...new Set(vals.map((v) => JSON.stringify(v)))];
-    if (uniq.length === 1) { if (!/Sig|sc$/.test(k)) consts[k] = vals[0]; continue; }
+    if (uniq.length === 1) { if (!/Sig|sc$|mainCam|tgt/.test(k)) consts[k] = vals[0]; continue; }
     const c = cycles(frames, (f) => flatStats(f)[k]);
     const ph = [[], [], []]; vals.forEach((v, i) => { if (i >= 3) ph[i % 3].push(v); });
-    const byPhase = ph.map((a) => { const u = [...new Set(a.map((v) => JSON.stringify(v)))]; return u.length <= 2 ? u.map((s) => (/Sig|^sc$/.test(k) ? `#${uniq.indexOf(s)}` : JSON.parse(s))) : `${u.length} values`; });
+    const byPhase = ph.map((a) => { const u = [...new Set(a.map((v) => JSON.stringify(v)))]; return u.length <= 2 ? u.map((s) => (/Sig|^sc$|mainCam|tgt/.test(k) ? `#${uniq.indexOf(s)}` : JSON.parse(s))) : `${u.length} values`; });
     const num = vals.every((v) => typeof v === 'number');
     cyc[k] = { distinct: uniq.length, ...c, byPhase, ...(num ? { p3: period3(vals) } : {}) };
   }
   out.stats = cyc; out.constant = consts;
   // per-phase averages of the event counters
   for (const k of ['rafs', 'mainRenders', 'exportRenders', 'smMain', 'smExport', 'yields']) out[`ev_${k}`] = phaseMeans(frames.map((f) => f.ev[k]));
-  out.first12 = frames.slice(0, 12).map((f, i) => ({ i, lum: +(reg[i]).toFixed(1), raf: f.ev.rafs, main: f.ev.mainRenders, smM: f.ev.smMain, smE: f.ev.smExport, sigE: f.ev.smExportSigs.length }));
+  out.first12 = frames.slice(0, 12).map((f, i) => ({ i, lum: +(reg[i]).toFixed(1), raf: f.ev.rafs, main: f.ev.mainRenders, smM: f.ev.smMain, smE: f.ev.smExport, sigE: f.ev.smExportSigs.length, rxN: f.rxN, exp: f.rx?.exp, hemi: f.rx?.hemiI, sunI: f.rx?.sunI, sun: f.rx?.sunDir, amb: f.rx?.ambDir, mExp: f.rm?.exp, mHemi: f.rm?.hemiI, mSun: f.rm?.sunDir, mode: f.rx?.mode }));
   return out;
 }
 
@@ -158,6 +181,7 @@ async function editorFrame(timeoutMs) {
   return null;
 }
 
+let findF = null, findFilm = null, findFilms = [];
 try {
   if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   await page.goto(`https://${CM}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
@@ -187,6 +211,7 @@ try {
     // scan: every listed world; find: every world of the account (up to 500) whose saved file has a director shoot ("shoots" with an entry), read
     // from the scenes API first, then only those opened. Every director shoot (up to 4): a 2 s export as is, the strongest period-3 cell of the 16 x 9 grid.
     result.scan = [];
+    var pick = null;
     let rows = L.rows;
     if (process.env.MODE === 'find') {
       const f = await page.evaluate(async () => {
@@ -195,7 +220,7 @@ try {
         hits.sort((a, b) => a.i - b.i); return { total: all.length, hits };
       });
       result.find = { total: f.total, hits: f.hits.map(({ id, ...h }) => h) }; log('find', JSON.stringify(result.find));
-      rows = f.hits.sort((a, b) => b.windows - a.windows).map((h) => ({ id: h.id, k: h.i }));
+      rows = f.hits.sort((a, b) => b.windows - a.windows || b.rooms - a.rooms).slice(0, 8).map((h) => ({ id: h.id, k: h.i, windows: h.windows }));
     }
     for (const [k0, row] of rows.entries()) { const k = row.k ?? k0;
       await page.goto(`https://${CM}/p/${row.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
@@ -214,14 +239,26 @@ try {
         const e = { k, j, T: +x.T.toFixed(1), ok: r.ok, code: r.code ?? null, frames: frames.length, interior: frames[0]?.interior ?? null, sunEl: frames[0]?.amb?.sunEl ?? null, hour: frames[0]?.amb?.hour ?? null, ...(best ?? {}) };
         result.scan.push(e); log('scan', JSON.stringify(e));
         if (best?.cells3 >= 3) await shot(page, `scan-${k}-${j}`);
+        if (process.env.MODE === 'find' && r.ok && frames.length > 12 && (!pick || (best?.cells3 ?? 0) > (pick.cells3 ?? 0))) pick = { id: row.id, k, j, x, cells3: best?.cells3 ?? 0, windows: row.windows ?? null };
       }
       void inst;
+      if (pick?.cells3 >= 3) break; // period 3 reproduced: measure this one
     }
-    throw Object.assign(new Error('scan done'), { done: true });
+    if (process.env.MODE !== 'find' || !pick) throw Object.assign(new Error(pick ? 'scan done' : 'find: no director shoot exported'), { done: process.env.MODE !== 'find' });
+    result.pick = { k: pick.k, j: pick.j, cells3: pick.cells3, windows: pick.windows }; log('pick', JSON.stringify(result.pick));
+    fs.writeFileSync(KEEP, pick.id + '\n');
+    await page.goto(`https://${CM}/p/${pick.id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+    findF = await editorFrame(90000); if (!findF) throw new Error('find: picked world did not reopen');
+    for (let i = 0; i < 10; i++) { const fl = await findF.evaluate(() => { try { return (window.__director.films?.() ?? []).map((x) => ({ scene: x.scene, shoot: x.shoot, T: +x.T || 0, cuts: x.cuts?.length ?? 0 })); } catch { return []; } }).catch(() => []); findFilm = fl.find((y) => y.scene === pick.x.scene && y.shoot === pick.x.shoot) ?? null; if (findFilm) { findFilms = fl; break; } await sleep(2000); }
+    if (!findFilm) throw new Error('find: picked shoot not listed after reopening');
+    await findF.evaluate(async () => { try { await window.__workshop.kitsSettled?.(30000); } catch {} }).catch(() => {});
+    await sleep(5000);
   }
+  let F = null, films = [], chosen = null, film = null; result.tried = [];
+  if (findF) { F = findF; film = findFilm; films = findFilms; chosen = 'find'; }
+  else {
   let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {}
   const ids = [...new Set([...(kept && L.rows.some((r) => r.id === kept) ? [kept] : []), ...L.rows.map((r) => r.id)])].slice(0, 20);
-  let F = null, films = [], chosen = null, film = null; result.tried = [];
   for (const [k, id] of ids.entries()) {
     await page.goto(`https://${CM}/p/${id}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     F = await editorFrame(90000);
@@ -245,6 +282,7 @@ try {
   }
   if (!chosen) throw new Error('no world with a director shoot that exports among the newest worlds');
   fs.writeFileSync(KEEP, chosen + '\n');
+  }
   const t0 = 0, t1 = Math.min(film.T, SPAN);
   result.shot = { T: +film.T.toFixed(2), t0, t1, cuts: film.cuts, filmsInWorld: films.length };
   await sleep(3000); await dismiss(page);
