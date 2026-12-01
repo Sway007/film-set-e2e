@@ -17,6 +17,9 @@ const LOCKED = process.env.MODE === 'locked';
 const SECONDS = Math.max(6, Number(process.env.PLAY_SECONDS || 20));
 
 const { ctx, page } = await launch();
+// Sway 12-01 (run 176: agent gateway 401 from a dead agent env kept in this Mac's profile): agentbuild starts with no agent-env cookie left
+// over; the canvas URL's agent_env sets the new one. Only counts are printed.
+if (AGENTBUILD) { const old = (await ctx.cookies()).filter((c) => c.name === 'tapnow-agent-env'); for (const c of old) await ctx.clearCookies({ name: c.name, domain: c.domain }).catch(() => {}); result.agentEnvCookiesCleared = old.length; console.log('agent-env cookies cleared', old.length); }
 // Every node stamped data.cinemap, as the canvas's overview answers carry them (latest answer wins).
 const cmNodes = { list: [] };
 page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); if (o.id && o.type && o.position) all.push(o); Object.values(o).forEach(walk); } }; const all = []; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; cmNodes.all = all; } } catch {} });
@@ -241,6 +244,7 @@ try {
   const AGENT_ENV = process.env.AGENT_ENV || ''; if (AGENT_ENV && !/^[a-z0-9-]+$/.test(AGENT_ENV)) throw new Error('bad agent_env');
   const url = `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}${AGENT_ENV ? `&agent_team=project&agent_env=${AGENT_ENV}` : ''}`;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+  if (AGENTBUILD) setTimeout(async () => { const c = (await ctx.cookies().catch(() => [])).filter((x) => x.name === 'tapnow-agent-env'); let v = null; try { v = c.length ? decodeURIComponent(c[0].value) : null; } catch {} result.agentEnvCookie = v == null ? 'none' : v === AGENT_ENV ? 'same' : 'other'; log('agent-env cookie after the canvas opened', result.agentEnvCookie, c.length); }, 20000);
   log('opened the canvas — sign in to Vercel and TapNow in this window if asked; the test waits up to 30 min');
   const deadline = Date.now() + (LOCKED ? 3 : 30) * 60_000; let ready = false, lastNudge = 0, lastWhere = 0;
   while (Date.now() < deadline) {
@@ -351,7 +355,7 @@ try {
     const jobLab = new Map(); const lab = (id) => { if (!id) return null; if (!jobLab.has(id)) jobLab.set(id, `j${jobLab.size + 1}`); return jobLab.get(id); };
     const last = new Map();
     page.on('response', async (r) => { if (!tS) return; const u = r.url(); const { host, path: p } = pathCut(u); const m = r.request().method();
-      if (/agent-gateway/.test(u) && m !== 'GET' && ab.gateway.length < 40) { ab.gateway.push(`${s()}s ${r.status()} ${m} ${p.replace(/^\/api\/agent-gateway(-stream)?\/v1/, '').slice(0, 60)}`); return; }
+      if (/agent-gateway/.test(u) && m !== 'GET' && ab.gateway.length < 40) { ab.gateway.push(`${s()}s ${r.status()} ${m} ${p.replace(/^\/api\/agent-gateway(-stream)?\/v1/, '').slice(0, 60)}`); if (r.status() >= 400) log('gateway', ab.gateway[ab.gateway.length - 1]); return; }
       const jm = /\/external-apps\/cinemap\/(jobs|worlds)\/([0-9a-zA-Z_-]+)(\/[a-z-]+)?(\?|$)/.exec(u); if (!jm || host !== 'fe') return;
       if (m !== 'GET') { ab.world.push(`${s()}s ${r.status()} ${m} ${jm[1]}${jm[3] || ''}`); return; }
       if (r.status() >= 300) { const k = `${jm[1]}:${r.status()}`; if (last.get(k) == null && ab.world.length < 60) { last.set(k, 1); ab.world.push(`${s()}s ${r.status()} GET ${jm[1]}`); } return; }
