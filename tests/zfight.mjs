@@ -757,7 +757,7 @@ function installLit() {
   // the nearest marker decides: part 'fills' = a wall face, stays lit; part 'roof' or the ceiling group = roof): its per-pane lit attribute is taken off.
   const roofGlass = (m) => { for (let a = m; a && a !== scene; a = a.parent) { const u = a.userData; if (u) { if (u.part === 'fills') return false; if (u.part === 'roof' || u.indoorCeiling === true || u.interiorCeiling === true) return true; } } return false; }; // run 170: every mesh carries userData.obj, so stopping at it never left the mesh; the walk goes to the scene root
   const chain = (m) => { const out = []; for (let a = m; a && a !== scene && out.length < 5; a = a.parent) { const u = a.userData ?? {}; out.push(`${a.isMesh ? 'M' : 'G'}:${safe(a.name) || '-'}${u.part ? `:p=${safe(u.part)}` : ''}${u.indoorCeiling || u.interiorCeiling ? ':ceil' : ''}`); } return out.join(' < '); };
-  Z.glassChains = () => { const by = new Map(); scene.traverse((m) => { if (m.isMesh && m.userData?.ambWin) { const k = `${roofGlass(m) ? 'ROOF ' : 'wall '}${chain(m)}`; by.set(k, (by.get(k) ?? 0) + 1); } }); return [...by.entries()].map(([k, n]) => `${n} ${k}`).slice(0, 14); };
+  Z.glassChains = () => { const by = new Map(); scene.traverse((m) => { if (m.isMesh && m.userData?.ambWin) { const k = `${roofGlass(m) ? 'ROOF ' : 'wall '}${m.geometry?.attributes?.aAmbWin ? 'lit-attr ' : 'no-attr '}${chain(m)}`; by.set(k, (by.get(k) ?? 0) + 1); } }); return [...by.entries()].map(([k, n]) => `${n} ${k}`).slice(0, 14); };
   Z.litCount = () => { let roof = 0, wall = 0, merged = 0; scene.traverse((m) => { if (!m.isMesh || !m.geometry?.attributes?.aAmbWin) return; if (m.userData?.ambWin) { if (roofGlass(m)) roof++; else wall++; } else merged++; }); let st = null; try { const x = amb?.modules?.get?.('night')?.stats?.(); st = x ? { glass: x.glass, win: x.win } : null; } catch {} return { roofGlassWithLitAttr: roof, otherGlassWithLitAttr: wall, otherMeshesWithLitAttr: merged, night: st }; };
   T.roofUnlit = (on) => { if (on) { const before = Z.litCount(); keep.ru = []; scene.traverse((m) => { if (m.isMesh && m.userData?.ambWin && m.geometry?.attributes?.aAmbWin && roofGlass(m)) { keep.ru.push([m, m.geometry.attributes.aAmbWin]); m.geometry.deleteAttribute('aAmbWin'); } }); return `before ${JSON.stringify(before)} after ${JSON.stringify(Z.litCount())}`; } for (const [m, a] of keep.ru ?? []) m.geometry.setAttribute('aAmbWin', a); keep.ru = null; return `restored ${JSON.stringify(Z.litCount())}`; };
   T.slow = (on) => { const P = performance; if (on) { if (keep.now) return 'already'; const real = P.now.bind(P), t0 = real(); keep.now = real; P.now = () => t0 + (real() - t0) * 0.001; return 'on'; } if (keep.now) { delete P.now; if (P.now() < keep.now() - 5) P.now = keep.now; keep.now = null; } return 'off'; };
@@ -882,6 +882,8 @@ async function nightFlow() {
   let picks = null; for (const f of [KEEPK.replace(/\.json$/, '-wide.json'), KEEPK]) { try { picks = JSON.parse(fs.readFileSync(f, 'utf8')); if (picks?.length) break; } catch {} }
   if (!picks?.length) throw new Error('no kept kind worlds (run a kinds mode first)');
   const FROM = +(/from:(\d)/.exec(MODE)?.[1] ?? 1), ONLY = +(/only:(\d)/.exec(MODE)?.[1] ?? 0);
+  // after the roof-glass change is deployed (12-01): classroom sanity (as is, then pinned 12), like run 166
+  if (/\bclass\b/.test(MODE)) { try { let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {} if (kept) { const o = await litOpen(kept, 'C'); if (o) { const pose = await o.F.evaluate(() => window.__zf.pose({ end: 0, eye: 0.9, inw: 0.8 })); if (pose) L.C = await litPose(o.F, o.clip, pose, 'C low-a', ['asis', 'pin'], { step: 0.004 }); } } } catch (e) { log('NIGHT classroom ERROR', scrub(e?.message || e)); } }
   for (const [i, pk] of picks.entries()) {
     const label = `W${i + 1}`; if (i + 1 < FROM || (ONLY && i + 1 !== ONLY)) continue;
     try {
@@ -895,6 +897,7 @@ async function nightFlow() {
         if (z) { const KZ = await z.F.evaluate(() => window.__zf.kindPoses('in_hall')); const bz = Object.fromEntries((KZ?.poses ?? []).map((p) => [p.tag, p])); R.zoff = {}; for (const t of ['a', 'b']) if (bz[t]) R.zoff[t] = await litPose(z.F, z.clip, bz[t], `${label} hall ${t} zfix=off (12, no instanced)`, ['asis'], { hour: 12, hide: true }); }
       } else {
         if (/\broof3\b/.test(MODE)) {
+          await o.F.evaluate(() => window.__zf.tog.pin(true, 20)); await sleep(6000); log(label, 'at 20:00 before any switch: lit attributes', JSON.stringify(await o.F.evaluate(() => window.__zf.litCount()).catch(() => null)), 'night stats', JSON.stringify(await o.F.evaluate(() => window.__workshop.ambience.modules.get('night').stats()).catch(() => null))); await o.F.evaluate(() => window.__zf.tog.pin(false));
           log(label, 'glass the night layer tagged, by ancestor chain', JSON.stringify(await o.F.evaluate(() => window.__zf.glassChains()).catch(() => null)));
           R.night = await litPose(o.F, o.clip, by.a, `${label} hall a (20)`, ['asis', 'roofUnlit', 'winOff'], { hour: 20 });
           R.day = await litPose(o.F, o.clip, by.a, `${label} hall a (12)`, ['asis', 'roofUnlit'], { hour: 12 });
@@ -914,6 +917,24 @@ async function nightFlow() {
   }
 }
 
+/** MODE erascan: which hall roofs the account's saved worlds have (counts only); the first world with a glass vault / dome / era hall is opened at 20:00 and its tagged glass listed by ancestor chain */
+async function eraScan() {
+  const scan = await page.evaluate(async () => {
+    const r = await fetch('/api/scenes?limit=300', { credentials: 'include' }); if (r.status !== 200) return { status: r.status };
+    const rows = (await r.json())?.data ?? []; const hist = {}; const hits = []; const t0 = performance.now(); let read = 0;
+    for (let i = 0; i < rows.length && performance.now() - t0 < 120000; i += 6) await Promise.all(rows.slice(i, i + 6).map(async (x) => { try { const t = await (await fetch(`/api/scenes?id=${x.id}`, { credentials: 'include' })).text(); read++; if (!t.includes('"in_hall"')) return; const roofs = [...t.matchAll(/"roof":"([a-z_]{1,16})"/g)].map((m) => m[1]); for (const v of roofs) hist[v] = (hist[v] ?? 0) + 1; const want = roofs.find((v) => /^(glass_barrel|dome|hammam|byzantine|longhouse|stave|rib_vault)$/.test(v)); if (want) hits.push({ id: x.id, roof: want }); } catch {} }));
+    const order = ['hammam', 'glass_barrel', 'dome', 'byzantine', 'stave', 'longhouse', 'rib_vault']; hits.sort((a, b) => order.indexOf(a.roof) - order.indexOf(b.roof));
+    return { status: 200, total: rows.length, read, hist, hits: hits.length, first: hits[0] ?? null };
+  });
+  log('erascan: hall roofs in the saved worlds', JSON.stringify({ status: scan.status, total: scan.total, read: scan.read, hist: scan.hist, worldsWithGlassOrEraRoof: scan.hits, firstRoof: scan.first?.roof ?? null }));
+  if (!scan.first) return;
+  const o = await litOpen(scan.first.id, 'E'); if (!o) return;
+  log('E hall settings', JSON.stringify(await o.F.evaluate(() => { const h = window.__zf.hallInfo(); return h && { roof: h.roof, winType: h.winType, clerestory: h.clerestory, plan: h.plan }; }).catch(() => null)));
+  await o.F.evaluate(() => window.__zf.tog.pin(true, 20)); await sleep(7000);
+  log('E at 20:00: tagged glass by ancestor chain', JSON.stringify(await o.F.evaluate(() => window.__zf.glassChains()).catch(() => null)), 'lit attributes', JSON.stringify(await o.F.evaluate(() => window.__zf.litCount()).catch(() => null)), 'night stats', JSON.stringify(await o.F.evaluate(() => window.__workshop.ambience.modules.get('night').stats()).catch(() => null)));
+  await o.F.evaluate(() => window.__zf.tog.pin(false));
+}
+
 try {
   await dec.goto('about:blank'); await dec.evaluate(decInstall); await dec.evaluate(decDiff);
   if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
@@ -923,6 +944,7 @@ try {
   if (CLASS) { try { await classroomFlow(); } catch (e) { result.classError = scrub(e?.message || e); log('CLASSROOM ERROR', result.classError); } }
   if (KINDS) { try { await kindsFlow(); } catch (e) { result.kindsError = scrub(e?.message || e); log('KINDS ERROR', result.kindsError); } }
   if (NIGHT) { try { await nightFlow(); } catch (e) { result.nightError = scrub(e?.message || e); log('NIGHT ERROR', result.nightError); } }
+  if (/\berascan\b/.test(MODE)) { try { await eraScan(); } catch (e) { log('ERASCAN ERROR', scrub(e?.message || e)); } }
   if (LIT) { try { await litFlow(); } catch (e) { result.litError = scrub(e?.message || e); log('LIT ERROR', result.litError); } }
   if (EDGEV) { try { await edgeFlow(); } catch (e) { result.edgeError = scrub(e?.message || e); log('EDGE ERROR', result.edgeError); } }
 } catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); }
