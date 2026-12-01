@@ -135,7 +135,9 @@ try {
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f) && (!CLONE_PREFIX || fs.readFileSync(f, 'utf8').trim().startsWith(CLONE_PREFIX))).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
   }
-  if (AGENTBUILD && !CANVAS && !SHARE_URL) throw new Error('agentbuild: no earlier clone on this Mac with that prefix');
+  if (AGENTBUILD && !CANVAS && !SHARE_URL) { const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT); let dirs = []; try { dirs = fs.readdirSync(root); } catch {}
+    const clones = dirs.map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8').trim().slice(0, 8));
+    log('clones on this Mac', JSON.stringify({ resultDirs: dirs.length, clones })); throw new Error('agentbuild: no earlier clone on this Mac with that prefix'); }
   if (AGENTBUILD && process.env.VERCEL_SHARE) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
   if (SHARE_URL && !CANVAS) {
     await page.goto(SHARE_URL, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
