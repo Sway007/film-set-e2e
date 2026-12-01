@@ -301,8 +301,9 @@ try {
     const U = (result.unfinishedCheck = {});
     U.dom = await page.evaluate(() => { const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]'); const txt = (d?.textContent || '');
       return { tag: document.querySelectorAll('[data-testid="cinemap-world-unfinished-tag"]').length, detailBar: document.querySelectorAll('[data-testid="cinemap-world-detail-unfinished"]').length,
-        notFinishedText: /Not finished|未完成|Time ran out before the build/.test(document.body.textContent || ''), dialog: !!d, dialogReady: /\bReady\b|已就绪|就绪/.test(txt),
-        dialogStatusWords: (txt.match(/\b(Ready|Building|Failed|Queued|Cancelled|Not finished)\b/g) || []).slice(0, 8) }; }).catch((e) => ({ error: String(e?.message).slice(0, 60) }));
+        notFinishedText: /Not finished|未完成|Time ran out before the build/.test(document.body.textContent || ''), dialog: !!d, dialogReady: /Ready|已就绪|就绪/.test(txt),
+        dialogStatusWords: (txt.match(/(Ready|Building|Failed|Queued|Cancelled|Not finished)/g) || []).slice(0, 8),
+        statusEls: [...document.querySelectorAll('[data-testid="cinemap-world-status"], [data-testid^="cinemap-world-status-"]')].slice(0, 6).map((e) => `${e.getAttribute('data-testid').slice(14, 40)}:${(e.textContent || '').trim().replace(/\d+/g, '<n>').slice(0, 30)}${e.getAttribute('data-status') ? '/' + e.getAttribute('data-status').slice(0, 16) : ''}`) }; }).catch((e) => ({ error: String(e?.message).slice(0, 60) }));
     const worlds = cmNodes.list.filter((n) => n.type === 'cinemap-world');
     U.cards = worlds.slice(0, 6).map((n) => { const c = n.data.cinemap || {}; return { status: c.status ?? null, keys: Object.keys(c).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40), unfinished: 'unfinished' in c, shots: Array.isArray(c.shots) ? c.shots.length : null, hasJob: !!c.job_id }; });
     if (bffHdr) { const h = Object.fromEntries(Object.entries(bffHdr).filter(([k]) => !/^(cookie|content-length|host|:)/i.test(k))); U.active = [];
