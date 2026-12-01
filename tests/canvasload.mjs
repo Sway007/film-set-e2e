@@ -137,7 +137,22 @@ try {
   }
   if (AGENTBUILD && !CANVAS && !SHARE_URL) { const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT); let dirs = []; try { dirs = fs.readdirSync(root); } catch {}
     const clones = dirs.map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8').trim().slice(0, 8));
-    log('clones on this Mac', JSON.stringify({ resultDirs: dirs.length, clones })); throw new Error('agentbuild: no earlier clone on this Mac with that prefix'); }
+    log('clones on this Mac', JSON.stringify({ resultDirs: dirs.length, clones }));
+    // no clone left on this Mac: a canvas of the signed-in account from its home page (the first canvas link), and with NEW_CANVAS=1 a new
+    // canvas made from that canvas's sidebar (Canvases "+"), so the build lands on an empty canvas
+    await page.goto(`https://${FE}/home?bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+    const tH = Date.now(); let href = null; while (Date.now() - tH < 120000 && !href) { await sleep(3000); href = await page.evaluate(() => { const a = [...document.querySelectorAll('a[href*="/p/"]')].map((x) => x.getAttribute('href')).find((h) => /\/p\/[0-9a-f-]{36}/.test(h)); return a || null; }).catch(() => null); }
+    const m = href && href.match(/\/p\/([0-9a-f-]{36})/); if (!m) { result.home = await page.evaluate(() => ({ path: location.pathname.slice(0, 20), links: document.querySelectorAll('a').length, buttons: [...document.querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 20)).filter(Boolean).slice(0, 25) })).catch(() => null); log('home', JSON.stringify(result.home)); await shot(page, 'ab-home'); throw new Error('agentbuild: no canvas link on the home page'); }
+    CANVAS = m[1]; result.pickedFromHome = true;
+    if (process.env.NEW_CANVAS === '1') {
+      await page.goto(`https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(15000);
+      const sw = page.getByRole('button', { name: /^Switch to / }); if (await sw.count().catch(() => 0)) { await sw.first().click().catch(() => {}); await sleep(15000); }
+      await dismiss(page); const u0 = page.url();
+      const plus = page.getByText('Canvases', { exact: true }).locator('xpath=..').locator('button').first();
+      await plus.click({ timeout: 20000 }).catch((e) => log('no Canvases +', String(e?.message).slice(0, 60)));
+      for (let i = 0; i < 30 && page.url() === u0; i++) await sleep(1000);
+      const n = page.url().match(/\/p\/([0-9a-f-]{36})/); if (page.url() !== u0 && n) { CANVAS = n[1]; result.newCanvas = true; } else result.newCanvas = false; log('new canvas', result.newCanvas);
+    } }
   if (AGENTBUILD && process.env.VERCEL_SHARE) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
   if (SHARE_URL && !CANVAS) {
     await page.goto(SHARE_URL, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
@@ -225,6 +240,7 @@ try {
     if (nodes > 0) { ready = true; break; }
     // MODE=reshootwait: the canvas untouched may open on a view with no node in it (the saved viewport): the overview answer and the flow
     // wrapper are enough, nothing is moved
+    if (AGENTBUILD && onCanvas && Date.now() - (deadline - 30 * 60_000) > 30000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
     if (['reshootwait', 'cardtimes', 'agentbuild'].includes(process.env.MODE) && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
     // MODE=locked only: the canvas is up but shows no node (a viewport left off the nodes): fit the view once (F)
     if (LOCKED && onCanvas && !result.fitted && Date.now() - (deadline - 3 * 60_000) > 40000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.fitted = true; await page.mouse.move(800, 500); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('pressed F (no nodes in view)', await page.locator('.react-flow__node').count().catch(() => -1)); }
