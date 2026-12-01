@@ -163,7 +163,12 @@ function install() {
       S.vel.set(0, 0, 0); S.goal = null; S.keys?.clear?.(); try { IC.cancelTween?.(); } catch {} IC.push(); Z.via = 'interior'; cam.updateMatrixWorld(); return;
     }
     Z.via = 'controls';
-    const C = W.controls; if (C?.target) C.target.set(T[0], T[1], T[2]);
+    const C = W.controls;
+    // MODE lit: the orbit controls clamp the polar angle (maxPolarAngle) and the distance (minDistance), so a flat look along a wall from 1 m was
+    // lifted by cos(maxPolar) x distance to the target (runs 153-165: 5.6 m in W1, 3.9 m in W2 / W3). Z.free lifts both limits in this page only.
+    if (C && Z.free && !Z._ctl) { Z._ctl = { mp: C.maxPolarAngle, md: C.minDistance }; C.maxPolarAngle = Math.PI - 0.02; C.minDistance = 0.05; }
+    if (C && !Z.free && Z._ctl) { C.maxPolarAngle = Z._ctl.mp; C.minDistance = Z._ctl.md; Z._ctl = null; }
+    if (C?.target) C.target.set(T[0], T[1], T[2]);
     cam.position.set(P[0], P[1], P[2]); cam.lookAt(T[0], T[1], T[2]);
     if (C?.update) { const dmp = C.enableDamping; C.enableDamping = false; C.update(); C.enableDamping = dmp; }
     cam.updateMatrixWorld();
@@ -223,7 +228,8 @@ function decInstall() {
   };
   D.reset = () => { D.frames = []; };
   /** flips over the kept frames: per pixel count, rate, a 16 x 10 cell map (per mille), the top pixels (frame coords) */
-  D.flips = (T = 10, topN = 160) => {
+  D.mean = () => { const f = D.frames[D.frames.length - 1]; if (!f) return null; let t = 0; for (let i = 0; i < f.length; i++) t += f[i]; return +(t / f.length).toFixed(1); };
+  D.flips = (T = 10, topN = 160, minC = 2) => {
     const F = D.frames, n = F.length, N = D.w * D.h, cnt = new Uint16Array(N), chg = new Uint16Array(N);
     for (let i = 2; i < n; i++) { const a = F[i - 2], b = F[i - 1], c = F[i]; for (let p = 0; p < N; p++) { const d1 = b[p] - a[p], d2 = c[p] - b[p]; if (d2 >= T || d2 <= -T) chg[p]++; if ((d1 >= T && d2 <= -T) || (d1 <= -T && d2 >= T)) cnt[p]++; } }
     let tot = 0, px1 = 0, px3 = 0, ch = 0; for (let p = 0; p < N; p++) { tot += cnt[p]; ch += chg[p]; if (cnt[p] >= 1) px1++; if (cnt[p] >= 3) px3++; }
@@ -232,7 +238,7 @@ function decInstall() {
     const steps = Math.max(1, n - 2);
     const map = cells.map((v, k) => Math.round((1000 * v) / (cn[k] * steps)));
     // top pixels: the most flips, spread out (one per 6 x 6 block)
-    const blk = new Map(); for (let p = 0; p < N; p++) { if (cnt[p] < 2) continue; const x = p % D.w, y = (p / D.w) | 0, key = `${(x / 6) | 0},${(y / 6) | 0}`; const b = blk.get(key); if (!b || cnt[p] > b.c) blk.set(key, { x, y, c: cnt[p] }); }
+    const blk = new Map(); for (let p = 0; p < N; p++) { if (cnt[p] < minC) continue; const x = p % D.w, y = (p / D.w) | 0, key = `${(x / 6) | 0},${(y / 6) | 0}`; const b = blk.get(key); if (!b || cnt[p] > b.c) blk.set(key, { x, y, c: cnt[p] }); }
     const top = [...blk.values()].sort((p, q) => q.c - p.c).slice(0, topN);
     return { frames: n, w: D.w, h: D.h, rate: +((1e6 * tot) / (N * steps)).toFixed(1) /* flips per million pixel-steps */, changeRate: +((1e3 * ch) / (N * steps)).toFixed(2) /* per mille */, px1, px3, map, top };
   };
@@ -302,14 +308,15 @@ async function surfaces(F, pose, top) {
 // zfixoff = open worlds with ?zfix=off (only kinds built in this page are left untreated: server-built kinds stay treated); var:<name> = the
 // label of this run's variant (before | on | off), used to keep close-ups and geometry sums on this Mac and compare them with other variants'.
 const EDGEV = /\bedgeview\b/.test(MODE); // world-edge soft fade check (?amb=off), see edgeFlow
-const KINDS = /\bkinds\b|\bboth\b/.test(MODE), CLASS = (!/\bkinds\b/.test(MODE) && !EDGEV) || /\bboth\b/.test(MODE);
+const LIT = /\blit\b/.test(MODE); // lighting pinned + one toggle at a time, see litFlow
+const KINDS = !LIT && /\bkinds\b|\bboth\b/.test(MODE), CLASS = !LIT && ((!/\bkinds\b/.test(MODE) && !EDGEV) || /\bboth\b/.test(MODE));
 const ZOFF = /zfixoff/.test(MODE);
 const VAR = /var:([a-z0-9]+)/i.exec(MODE)?.[1] ?? (ZOFF ? 'off' : 'on');
 const VARS = ['before', 'on', 'off', 'edge', 'edge2']; // variants compared on this Mac (edge = Cinemap #2302 edge-soft fix build, 12-01)
 const CLOSE = path.join(os.homedir(), '.film-set-e2e', 'zfight-close'); fs.mkdirSync(CLOSE, { recursive: true }); // close-ups and sums, Mac only
 const KEEPK = path.join(os.homedir(), '.film-set-e2e', 'zfight-kinds.json');
 const TARGETS = ['in_hall', 'in_mezzanine', 'in_colonnade', 'in_grand_stair', 'p_eu_haussmann'];
-const worldUrl = (id) => `https://${CM}/p/${id}${STUDIO ? (ZOFF ? '?zfix=off' : '') : `?embed=node&theme=dark&node_contract=1${ZOFF ? '&zfix=off' : ''}`}`;
+const worldUrl = (id, zoff = ZOFF) => `https://${CM}/p/${id}${STUDIO ? (zoff ? '?zfix=off' : '') : `?embed=node&theme=dark&node_contract=1${zoff ? '&zfix=off' : ''}`}`;
 
 /** in the editor frame: object helpers for a kind (poses next to its longest walls, a geometry sum, close-up poses), remote / local builds */
 function installKinds() {
@@ -379,9 +386,9 @@ function decDiff() {
 }
 
 /** opens a world: times to the editor, to the kit queue settled, to no server build pending; the frame's /api/engine/ fetches */
-async function openWorld(id) {
+async function openWorld(id, zoff = ZOFF) {
   const t0 = Date.now();
-  await page.goto(worldUrl(id), { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+  await page.goto(worldUrl(id, zoff), { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
   const F = await editorFrame(120000); if (!F) return { F: null, timing: { editor: null } };
   const tEditor = Date.now() - t0;
   await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
@@ -628,14 +635,205 @@ async function edgeFlow() {
   }
 }
 
+// ---- CM-1025 (12-01): MODE lit = what is left of the flicker once the light is pinned. Runs 153-164: W1 flips even with the camera still, W2 / W3
+// rates follow the time of day (the world's hour follows the wall clock). Here the shown hour is pinned at 12 (W.pinFilmHour, the hook the export uses:
+// display only, nothing saved), then one thing is switched off at a time, in this page only, and the still / moving rates are measured again:
+//   shadow0 = sun shadow strength 0 (uniform, set after the ambience step each frame); aoHeld = the "camera stopped" fine shadows and edge lines held
+//   (amb.holdStill, the hook the export uses); settled = 700 ms after each move instead of 140 ms; inst = instanced meshes not drawn (layers);
+//   perfHold = the performance layers put down (__perf.hold: batches, LOD, cull, cheap material); step4 = a quarter of the step; slow = the page clock
+//   1000 times slower (anything animated by the clock stands still). zfix=off is a reload (W1 only).
+// The orbit camera's polar / distance limits are lifted in this page (Z.free) so the sweeps really are 0.8 m from the wall; row "old" keeps the
+// limits for a like-for-like number with the earlier runs. Flipping pixels are attributed by rays: surface label, whether the pixel sits on an
+// outline / crease (a neighbour 2 px away hits another surface, another plane or another depth) or inside one flat surface, and whether another
+// surface lies within 1 cm behind it. A per-frame probe lists which render values change while the camera stands still.
+function installLit() {
+  const W = window.__workshop, Z = window.__zf, R = W.renderer, cam = W.camera, amb = W.ambience, scene = W.scene; const V3 = cam.position.constructor;
+  const safe = (s) => String(s ?? '').toLowerCase().replace(/[^a-z_:\-.]/g, (c) => (/[0-9]/.test(c) ? '#' : '?')).replace(/#+/g, '#').slice(0, 28);
+  const anc = (m) => { for (let a = m; a && a !== scene; a = a.parent) if (a.name) return safe(a.name); return '-'; };
+  const top = (m) => { let a = m; while (a.parent && a.parent !== scene) a = a.parent; return safe(a.name) || '-'; };
+  const lab = (m, t) => { const q = Z.label(m, t).split('|'); q.splice(1, 1); return `${q.join('|').replace(/\|s\d\|dw\d\|dt\d/, '').replace(/\|ro-?\d+\|tr(\d)\|v\d$/, '|tr$1')}|a:${anc(m)}|r:${top(m)}`; };
+  const seen = (m) => { const mt = [].concat(m.material)[0]; return Z.effVis(m) && m.layers.mask !== 0 && mt && mt.visible !== false && mt.colorWrite !== false && !(mt.transparent && !(mt.opacity > 0.01)); };
+  Z.visList = () => Z.meshes().filter(seen);
+  const rayAt = (px, py) => { const rect = R.domElement.getBoundingClientRect(); cam.updateMatrixWorld(); const o = new V3().setFromMatrixPosition(cam.matrixWorld); const d = new V3(((px - rect.left) / rect.width) * 2 - 1, -((py - rect.top) / rect.height) * 2 + 1, 0.5).unproject(cam).sub(o).normalize(); return [o, d]; };
+  const first = (px, py, list) => { const [o, d] = rayAt(px, py); const hs = Z.castRay(o.toArray(), d.toArray(), list, 600); const h = hs[0]; if (!h) return null; return { m: h.m, t: h.t, dist: h.dist, n: [h.nx, h.ny, h.nz], p: [o.x + d.x * h.dist, o.y + d.y * h.dist, o.z + d.z * h.dist], back: h.facing < 0, hs }; };
+  /** flipping pixels (analysis coords) -> per surface label: pixels on an outline / crease, inside a flat surface, with another surface within 1 cm */
+  Z.attr = (pts, scale, budgetMs = 20000) => {
+    const list = Z.visList(), rect = R.domElement.getBoundingClientRect(), t0 = performance.now(); const agg = new Map(); let done = 0, none = 0, edge = 0, flat = 0, cop = 0; const dists = [];
+    for (const p of pts) {
+      if (performance.now() - t0 > budgetMs) break; done++;
+      const x = rect.left + p.x * scale + scale / 2, y = rect.top + p.y * scale + scale / 2; const c = first(x, y, list); if (!c) { none++; continue; }
+      let isEdge = false;
+      for (const [dx, dy] of [[scale, 0], [-scale, 0], [0, scale], [0, -scale]]) {
+        const q = first(x + dx, y + dy, list); if (!q) { isEdge = true; break; }
+        const dot = q.n[0] * c.n[0] + q.n[1] * c.n[1] + q.n[2] * c.n[2], off = Math.abs((q.p[0] - c.p[0]) * c.n[0] + (q.p[1] - c.p[1]) * c.n[1] + (q.p[2] - c.p[2]) * c.n[2]);
+        if (q.m !== c.m || Math.abs(dot) < 0.95 || off > 0.01 + 0.002 * c.dist) { isEdge = true; break; }
+      }
+      const partner = c.hs.some((h) => h !== c.hs[0] && h.dist - c.dist < 0.01 && Math.abs(h.nx * c.n[0] + h.ny * c.n[1] + h.nz * c.n[2]) > 0.9);
+      const k = lab(c.m, c.t), e = agg.get(k) ?? { n: 0, edge: 0, flat: 0, cop: 0, back: 0 }; e.n++; if (isEdge) { e.edge++; edge++; } else { e.flat++; flat++; } if (partner) { e.cop++; cop++; } if (c.back) e.back++; agg.set(k, e); dists.push(c.dist);
+    }
+    dists.sort((a, b) => a - b);
+    return { pts: pts.length, done, none, edge, flat, coplanar: cop, distMed: dists.length ? +dists[dists.length >> 1].toFixed(1) : null, distMin: dists.length ? +dists[0].toFixed(2) : null, ms: Math.round(performance.now() - t0), by: [...agg.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 8).map(([k, e]) => ({ k, ...e })) };
+  };
+  /** what the view shows: first surface on a 10 x 6 grid (labels, median distance, back faces = the camera is inside or behind something) */
+  Z.gridView = () => {
+    const list = Z.visList(), rect = R.domElement.getBoundingClientRect(), agg = new Map(), d = []; let none = 0, back = 0, n = 0;
+    for (let i = 0; i < 10; i++) for (let j = 0; j < 6; j++) { const c = first(rect.left + rect.width * (i + 0.5) / 10, rect.top + rect.height * (j + 0.5) / 6, list); n++; if (!c) { none++; continue; } if (c.back) back++; d.push(c.dist); const k = lab(c.m, c.t); agg.set(k, (agg.get(k) ?? 0) + 1); }
+    d.sort((a, b) => a - b);
+    return { n, none, back, distMin: d.length ? +d[0].toFixed(2) : null, distMed: d.length ? +d[d.length >> 1].toFixed(1) : null, by: [...agg.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${v} ${k}`) };
+  };
+  const lightStats = () => { try { return amb?.modules?.get?.('light')?.stats?.() ?? null; } catch { return null; } };
+  /** render values that change from frame to frame while nothing is asked to move (n animation frames) */
+  Z.probe = async (n = 40) => {
+    try { window.__nodeIdle?.wake?.('zf'); } catch {}
+    const rows = [], sun = W.sun;
+    for (let f = 0; f < n; f++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const L = lightStats(), ao = L?.ao ?? null; let instVer = 0, instCnt = 0, vis = 0, lam = 0, std = 0, other = 0, mver = 0, gver = 0;
+      scene.traverse((m) => { if (!(m.isMesh || m.isInstancedMesh) || !Z.effVis(m)) return; vis++; const mt = [].concat(m.material)[0]; if (mt?.isMeshLambertMaterial) lam++; else if (mt?.isMeshStandardMaterial) std++; else other++; mver += mt?.version ?? 0; gver += m.geometry?.attributes?.position?.version ?? 0; if (m.isInstancedMesh) { instVer += m.instanceMatrix?.version ?? 0; instCnt += m.count; } });
+      const e = cam.matrixWorld.elements, pe = cam.projectionMatrix.elements; let cs = 0, ps = 0; for (let i = 0; i < 16; i++) { cs += e[i] * (i + 1); ps += pe[i] * (i + 1); }
+      rows.push({
+        hour: W.hourVis?.h, sunX: sun?.position.x, sunY: sun?.position.y, sunZ: sun?.position.z, sunI: sun?.intensity, shI: sun?.shadow?.intensity, shHalf: sun?.shadow?.camera?.right, shBias: sun?.shadow?.bias,
+        shUpd: L ? +String(L.shadowUpdates).split('/')[0] : null, texel: L?.texel_cm, aoK: ao?.k, aoRan: ao?.ran, aoOwed: ao?.owed, edgeVis: ao?.edge?.vis, aoSkip: ao?.skip ?? null, aoWhy: ao?.why ?? null,
+        calls: R.info?.render?.calls, tris: R.info?.render?.triangles, pr: R.getPixelRatio?.(), cw: R.domElement.width, cam: +cs.toFixed(6), proj: +ps.toFixed(6),
+        instVer, instCnt, vis, lam, std, other, matVer: mver, geoVer: gver, fog: scene.fog ? (scene.fog.density ?? scene.fog.far) : null, exp: R.toneMappingExposure, idleFrames: window.__nodeIdle?.frames ?? null, asleep: window.__nodeIdle?.asleep ?? null,
+      });
+    }
+    const out = { frames: rows.length, changing: {}, fixed: {} };
+    for (const k of Object.keys(rows[0] ?? {})) { const vals = rows.map((r) => r[k]); const set = new Set(vals.map((v) => (typeof v === 'number' ? +v.toPrecision(9) : v))); if (set.size > 1) { const nums = vals.filter((v) => typeof v === 'number'); out.changing[k] = { distinct: set.size, min: nums.length ? +Math.min(...nums).toPrecision(7) : null, max: nums.length ? +Math.max(...nums).toPrecision(7) : null }; } else out.fixed[k] = typeof vals[0] === 'number' ? +vals[0].toPrecision(6) : vals[0]; }
+    return out;
+  };
+  Z.env = () => {
+    const L = lightStats(), st = (() => { try { return amb?.get?.() ?? null; } catch { return null; } })(); let gl = null; try { gl = R.getContext?.(); } catch {}
+    const inst = []; scene.traverse((m) => { if (m.isInstancedMesh && Z.effVis(m) && m.count > 0) inst.push({ a: anc(m), r: top(m), n: m.count, v: m.geometry?.attributes?.position?.count ?? 0, mt: ([].concat(m.material)[0]?.type ?? '?').replace('Mesh', '').replace('Material', ''), cast: !!m.castShadow, dyn: m.instanceMatrix?.usage === 35048 }); });
+    const instBy = new Map(); for (const i of inst) { const k = `${i.r}/${i.a}/${i.mt}${i.cast ? '/cast' : ''}${i.dyn ? '/dyn' : ''}`; const e = instBy.get(k) ?? { meshes: 0, n: 0, tris: 0 }; e.meshes++; e.n += i.n; e.tris += i.n * i.v; instBy.set(k, e); }
+    let crowd = null; try { crowd = window.__crowd?.list?.().length ?? null; } catch {}
+    let clock = null; try { const C = window.__world?.clock; clock = C ? { paused: C.paused?.(), hour: +(+C.hour?.()).toFixed(3) } : null; } catch {}
+    return {
+      hour: W.hourVis?.h != null ? +(+W.hourVis.h).toFixed(3) : null, pin: W.hourVis?.pin ?? null, optHour: W.opt?.hour ?? null, byHand: (() => { try { return W.hourByHand?.() ?? null; } catch { return null; } })(), clock, localHour: new Date().getHours(),
+      amb: st && { on: st.on, shadow: st.shadow, shadowRate: st.shadowRate, ao: st.ao, aoMode: st.aoMode, weather: st.weather, clouds: st.clouds, night: st.night, contact: st.contact, wallAO: st.wallAO },
+      light: L && { hour: L.hour, sunEl: L.sunEl, moon: L.moon, texel_cm: L.texel_cm, half_m: L.half_m, fit: L.fit, shadowUpdates: L.shadowUpdates, type: L.type, map: L.map, aimed: L.aimed },
+      ao: L?.ao ? { on: L.ao.on, skip: L.ao.skip, k: L.ao.k, why: L.ao.why, edgeVis: L.ao.edge?.vis ?? null, edgeOff: L.ao.edgeOff ?? null, moving: L.ao.moving, held: L.ao.held } : null,
+      perf: window.__perf ? { ...window.__perf.flags } : null, limits: W.renderLimits ?? null, pr: R.getPixelRatio?.(), canvas: `${R.domElement.width}x${R.domElement.height}`, msaa: (() => { try { return { aa: gl.getContextAttributes().antialias, samples: gl.getParameter(gl.SAMPLES) }; } catch { return null; } })(),
+      shadowMap: { type: R.shadowMap?.type, auto: R.shadowMap?.autoUpdate }, tone: R.toneMapping, interior: (() => { try { return window.__interior?.mode ?? null; } catch { return null; } })(), nodeLite: !!window.__nodeLite, idle: window.__nodeIdle ? { asleep: window.__nodeIdle.asleep, why: String(window.__nodeIdle.why).slice(0, 24), sleeps: window.__nodeIdle.sleeps } : null,
+      ctl: { maxPolar: +(+W.controls?.maxPolarAngle).toFixed(4), minDist: W.controls?.minDistance, free: !!Z.free }, crowdGroups: crowd, objects: W.objects?.length ?? null,
+      inst: [...instBy.entries()].sort((a, b) => b[1].tris - a[1].tris).slice(0, 10).map(([k, e]) => `${k} x${e.meshes} n${e.n}`),
+    };
+  };
+  // ---- toggles: (true) applies, (false) undoes; all in this page only ----
+  const T = (Z.tog = {}), keep = {}; Z.pre = new Set();
+  { const p0 = scene.onBeforeRender; scene.onBeforeRender = function (...a) { const r = p0?.apply(this, a); for (const f of Z.pre) { try { f(); } catch {} } return r; }; } // after the ambience step, before the draw
+  T.pin = (on) => { if (on) { if (!keep.pin) keep.pin = W.pinFilmHour?.(12) ?? null; return keep.pin ? `pinned ${W.hourVis?.pin}` : 'nohook'; } keep.pin?.(); keep.pin = null; return 'released'; };
+  T.shadow0 = (on) => { if (on) { keep.sh = () => { const s = W.sun; if (s?.shadow) s.shadow.intensity = 0; }; Z.pre.add(keep.sh); return W.sun?.shadow ? 'on' : 'nosun'; } Z.pre.delete(keep.sh); return 'off'; };
+  T.aoHeld = (on) => { if (on) { if (!amb?.holdStill) return 'nohook'; keep.ao ??= amb.holdStill(); return `held ${amb.aoHeld}`; } keep.ao?.(); keep.ao = null; return 'released'; };
+  T.inst = (on) => { if (on) { keep.inst = []; scene.traverse((m) => { if (m.isInstancedMesh) { keep.inst.push([m, m.layers.mask]); m.layers.mask = 0; } }); return `masked ${keep.inst.length}`; } let lost = 0; for (const [m, k] of keep.inst ?? []) { if (m.layers.mask !== 0) lost++; m.layers.mask = k; } keep.inst = null; return `restored (mask overwritten on ${lost})`; };
+  T.perfHold = (on) => { const P = window.__perf; if (on) { if (!P?.hold) return 'noperf'; keep.ph ??= P.hold(); return `holding ${P.holding()}`; } keep.ph?.(); keep.ph = null; return 'released'; };
+  T.slow = (on) => { const P = performance; if (on) { if (keep.now) return 'already'; const real = P.now.bind(P), t0 = real(); keep.now = real; P.now = () => t0 + (real() - t0) * 0.001; return 'on'; } if (keep.now) { delete P.now; if (P.now() < keep.now() - 5) P.now = keep.now; keep.now = null; } return 'off'; };
+  return Object.keys(T);
+}
+
+/** like measure(), but: the wait after each move is a parameter, still frames do not re-set the pose (only keep the page drawing), and both phases give their top pixels */
+async function measure2(F, pose, clip, { step = 0.006, wait = 140, stills = 8, name = '' } = {}) {
+  const P0 = pose.P, T0 = pose.T, U = pose.U; const set = (P, T) => F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P, T });
+  await set(P0, T0); await sleep(1500);
+  await dec.evaluate(() => window.__dz.reset());
+  for (let i = 0; i < stills; i++) { await F.evaluate(() => { try { window.__nodeIdle?.wake?.('zf'); } catch {} }); await sleep(wait); await grab(clip); }
+  const still = await dec.evaluate(() => window.__dz.flips(10, 60, 1)); const lum = await dec.evaluate(() => window.__dz.mean());
+  await dec.evaluate(() => window.__dz.reset());
+  let drift = 0, dv = null;
+  for (let i = 0; i < STEPS; i++) {
+    const k = i * step, P = P0.map((v, j) => v + U[j] * k), T = T0.map((v, j) => v + U[j] * k);
+    await set(P, T); await sleep(wait);
+    const at = await F.evaluate(() => window.__zf.camAt()); drift = Math.max(drift, Math.hypot(at[0] - P[0], at[1] - P[1], at[2] - P[2])); if (i === 0) dv = at.map((v, j) => +(v - P[j]).toFixed(2));
+    await grab(clip);
+    if (i === 0 && name) await page.screenshot({ path: path.join(OUT, `${name}.png`), clip }).catch(() => {});
+  }
+  const moving = await dec.evaluate(() => window.__dz.flips(10, 60, 1));
+  await set(P0, T0);
+  return { still, moving, drift: +drift.toFixed(4), dv, lum };
+}
+
+const cells = (map) => map.map((v, k) => [k, v]).filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `${k % 16},${(k / 16) | 0}:${v}`).join(' '); // column,row:per mille (16 x 10, row 0 = top)
+
+/** one pose: the rows asked for; pin stays on from row "pin" to the end */
+async function litPose(F, clip, pose, lab, rows, { step = 0.006 } = {}) {
+  const out = {}; const tog = (n, on) => F.evaluate(({ n, on }) => window.__zf.tog[n](on), { n, on }).catch((e) => `error ${scrub(e?.message)}`);
+  const rec = (k, m, extra = {}) => { out[k] = { still: m.still.rate, sPx1: m.still.px1 ?? null, sPx3: m.still.px3, rate: m.moving.rate, px1: m.moving.px1, px3: m.moving.px3, chg: m.moving.changeRate, drift: m.drift, dv: m.dv, lum: m.lum ?? null, ...extra }; log(lab, 'row', k, JSON.stringify(out[k])); };
+  const attr = async (k, which, m) => { const top = m[which].top ?? []; if (!top.length) return; await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: pose.P, T: pose.T }); await sleep(500); const a = await F.evaluate(({ pts, scale }) => window.__zf.attr(pts, scale), { pts: top.slice(0, 36).map((t) => ({ x: t.x, y: t.y })), scale: SCALE }).catch((e) => ({ error: scrub(e?.message) })); out[k][`${which}Attr`] = a; log(lab, 'row', k, which, 'pixels: cells', cells(m[which].map), '| surfaces', JSON.stringify(a)); };
+  for (const row of rows) {
+    try {
+      if (row === 'old') { await F.evaluate(() => { window.__zf.free = false; }); const m = await measure(F, pose, clip, { step }); await F.evaluate(() => { window.__zf.free = true; }); rec('old', m, { via: await F.evaluate(() => window.__zf.via) }); continue; }
+      if (row === 'asis') {
+        const m = await measure2(F, pose, clip, { step, name: `${lab}-lit` }); rec('asis', m, { via: await F.evaluate(() => window.__zf.via) });
+        out.view = await F.evaluate(() => window.__zf.gridView()).catch((e) => scrub(e?.message)); log(lab, 'view (first surface on a 10 x 6 grid)', JSON.stringify(out.view));
+        await attr('asis', 'still', m); await attr('asis', 'moving', m);
+        out.probe = await F.evaluate(() => window.__zf.probe(40)).catch((e) => scrub(e?.message)); log(lab, 'probe as is: changing', JSON.stringify(out.probe?.changing), 'fixed', JSON.stringify(out.probe?.fixed));
+        continue;
+      }
+      if (row === 'pin') { const ap = await tog('pin', true); await sleep(2500); const m = await measure2(F, pose, clip, { step }); rec('pin', m, { applied: ap }); await attr('pin', 'still', m); await attr('pin', 'moving', m); out.probePin = await F.evaluate(() => window.__zf.probe(40)).catch((e) => scrub(e?.message)); log(lab, 'probe pinned: changing', JSON.stringify(out.probePin?.changing)); continue; }
+      if (row === 'settled') { const m = await measure2(F, pose, clip, { step, wait: 700 }); rec('settled', m); continue; }
+      if (row === 'step4') { const m = await measure2(F, pose, clip, { step: step / 4 }); rec('step4', m); continue; }
+      const ap = await tog(row, true); await sleep(row === 'perfHold' ? 3000 : 1200);
+      const m = await measure2(F, pose, clip, { step }); rec(row, m, { applied: ap }); if (row === 'inst') { await attr(row, 'still', m); await attr(row, 'moving', m); }
+      out[row].undone = await tog(row, false); log(lab, 'row', row, 'undone', out[row].undone); await sleep(row === 'perfHold' ? 2500 : 600);
+    } catch (e) { out[row] = { error: scrub(e?.message || e) }; log(lab, 'row', row, 'ERROR', out[row].error); }
+  }
+  log(lab, 'pin released', await tog('pin', false));
+  return out;
+}
+
+async function litOpen(id, label, zoff = false) {
+  const ow = await openWorld(id, zoff); const F = ow.F; if (!F) { log(label, 'no editor'); return null; }
+  await sleep(8000); await dismiss(page);
+  await F.evaluate(install); await F.evaluate(installKinds);
+  let b = await F.evaluate(() => window.__zf.builds());
+  if (!b.objects) { const t0 = Date.now(); while (Date.now() - t0 < 30000 && !b.objects) { await sleep(1000); b = await F.evaluate(() => window.__zf.builds()).catch(() => ({ objects: 0 })); } log(label, 'empty after load; objects after waiting', b.objects); }
+  const tg = await F.evaluate(installLit); await F.evaluate(() => { window.__zf.free = true; });
+  const env = await F.evaluate(() => window.__zf.env()).catch((e) => scrub(e?.message)); log(label, zoff ? 'zfix=off' : '', 'env', JSON.stringify(env));
+  return { F, env, toggles: tg, clip: await canvasClip(F) };
+}
+
+async function litFlow() {
+  const L = (result.lit = {}); const ALL = ['old', 'asis', 'pin', 'shadow0', 'aoHeld', 'settled', 'inst', 'perfHold', 'step4', 'slow'];
+  // classroom low-a (runs 160-164: 436.7 in the bottom right corner, px3 = 1)
+  if (!/\bnoclass\b/.test(MODE)) {
+    try {
+      let kept = null; try { kept = fs.readFileSync(KEEP, 'utf8').trim() || null; } catch {}
+      if (!kept) log('lit: no kept classroom world'); else {
+        const o = await litOpen(kept, 'C'); if (o) { const pose = await o.F.evaluate(() => window.__zf.pose({ end: 0, eye: 0.9, inw: 0.8 })); if (pose) L.C = { env: o.env, 'low-a': await litPose(o.F, o.clip, pose, 'C low-a', ALL.filter((r) => r !== 'old'), { step: 0.004 }) }; else log('lit: classroom pose not found'); }
+      }
+    } catch (e) { log('LIT classroom ERROR', scrub(e?.message || e)); }
+  }
+  let picks = null; for (const f of [KEEPK.replace(/\.json$/, '-wide.json'), KEEPK]) { try { picks = JSON.parse(fs.readFileSync(f, 'utf8')); if (picks?.length) break; } catch {} }
+  if (!picks?.length) throw new Error('no kept kind worlds (run a kinds mode first)');
+  const FROM = +(/from:(\d)/.exec(MODE)?.[1] ?? 1), ONLY = +(/only:(\d)/.exec(MODE)?.[1] ?? 0);
+  for (const [i, pk] of picks.entries()) {
+    const label = `W${i + 1}`; if (i + 1 < FROM || (ONLY && i + 1 !== ONLY)) continue;
+    try {
+      const o = await litOpen(pk.id, label); if (!o) continue; const R = (L[label] = { env: o.env });
+      const KP = await o.F.evaluate(() => window.__zf.kindPoses('in_hall')); if (!KP) { log(label, 'in_hall not in the scene'); continue; }
+      const by = Object.fromEntries(KP.poses.map((p) => [p.tag, p]));
+      if (i === 0) {
+        R.a = await litPose(o.F, o.clip, by.a, `${label} hall a`, ALL);
+        R.b = await litPose(o.F, o.clip, by.b, `${label} hall b`, ['old', 'asis', 'pin', 'shadow0', 'aoHeld', 'inst', 'step4']);
+        const KC = await o.F.evaluate(() => window.__zf.kindPoses('in_colonnade')); const ca = KC?.poses.find((p) => p.tag === 'a');
+        if (ca) R.col = await litPose(o.F, o.clip, ca, `${label} colonnade a`, ['old', 'asis', 'pin', 'inst', 'shadow0']);
+        // zfix=off: reload, light pinned, the same two hall poses
+        const z = await litOpen(pk.id, label, true);
+        if (z) { const KZ = await z.F.evaluate(() => window.__zf.kindPoses('in_hall')); const bz = Object.fromEntries((KZ?.poses ?? []).map((p) => [p.tag, p])); R.zoff = {}; for (const t of ['a', 'b']) if (bz[t]) R.zoff[t] = await litPose(z.F, z.clip, bz[t], `${label} hall ${t} zfix=off`, ['pin']); }
+      } else R.a = await litPose(o.F, o.clip, by.a, `${label} hall a`, ['old', 'asis', 'pin', 'inst']);
+    } catch (e) { log('LIT', label, 'ERROR', scrub(e?.message || e)); }
+  }
+}
+
 try {
   await dec.goto('about:blank'); await dec.evaluate(decInstall); await dec.evaluate(decDiff);
   if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   await page.goto(`https://${CM}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
   await sleep(4000);
-  result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS, 'edgeview', EDGEV);
+  result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS, 'edgeview', EDGEV, 'lit', LIT);
   if (CLASS) { try { await classroomFlow(); } catch (e) { result.classError = scrub(e?.message || e); log('CLASSROOM ERROR', result.classError); } }
   if (KINDS) { try { await kindsFlow(); } catch (e) { result.kindsError = scrub(e?.message || e); log('KINDS ERROR', result.kindsError); } }
+  if (LIT) { try { await litFlow(); } catch (e) { result.litError = scrub(e?.message || e); log('LIT ERROR', result.litError); } }
   if (EDGEV) { try { await edgeFlow(); } catch (e) { result.edgeError = scrub(e?.message || e); log('EDGE ERROR', result.edgeError); } }
 } catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); }
 finally { result.pageErrors = pageErr; save(); await ctx.close(); }
