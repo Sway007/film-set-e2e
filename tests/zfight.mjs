@@ -753,6 +753,11 @@ function installLit() {
   T.glassPO = (on) => { if (on) { const ms = new Set(); scene.traverse((m) => { if (!m.isMesh) return; const mt = [].concat(m.material)[0]; if (mt?.transparent && !/^ambience/.test(m.name ?? '') && !/^ambience/.test(m.parent?.name ?? '')) ms.add(mt); }); keep.gpo = [...ms].map((mt) => [mt, mt.polygonOffset, mt.polygonOffsetFactor, mt.polygonOffsetUnits]); for (const mt of ms) { mt.polygonOffset = true; mt.polygonOffsetFactor = 1; mt.polygonOffsetUnits = 4; } return `offset on ${ms.size} materials`; } for (const [mt, a, b, c] of keep.gpo ?? []) { mt.polygonOffset = a; mt.polygonOffsetFactor = b; mt.polygonOffsetUnits = c; } keep.gpo = null; return 'restored'; };
   /** the hall's own settings (enumerations and numbers only) */
   Z.hallInfo = () => { const o = (W.objects ?? []).find((x) => String(x.kind?.id ?? x.kind) === 'in_hall'); if (!o?.p) return null; const out = {}; for (const [k, v] of Object.entries(o.p)) { if (typeof v === 'number' || typeof v === 'boolean') out[k] = typeof v === 'number' ? +v.toFixed(2) : v; else if (typeof v === 'string' && /^[a-z_0-9]{1,16}$/.test(v)) out[k] = v; else if (v && typeof v === 'object' && !Array.isArray(v)) { for (const [k2, v2] of Object.entries(v)) if (typeof v2 === 'number' || typeof v2 === 'boolean' || (typeof v2 === 'string' && /^[a-z_0-9]{1,16}$/.test(v2))) out[`${k}.${k2}`] = typeof v2 === 'number' ? +v2.toFixed(2) : v2; } } return out; };
+  // roofUnlit = the fix chosen for the night roof lines, applied in this page: roof glass is not a window. Same rule as the product change (from the mesh up,
+  // the nearest marker decides: part 'fills' = a wall face, stays lit; part 'roof' or the ceiling group = roof): its per-pane lit attribute is taken off.
+  const roofGlass = (m) => { for (let a = m; a && a !== scene; a = a.parent) { const u = a.userData; if (u) { if (u.part === 'fills') return false; if (u.part === 'roof' || u.indoorCeiling === true || u.interiorCeiling === true) return true; } if (u?.obj) break; } return false; };
+  Z.litCount = () => { let roof = 0, wall = 0, merged = 0; scene.traverse((m) => { if (!m.isMesh || !m.geometry?.attributes?.aAmbWin) return; if (m.userData?.ambWin) { if (roofGlass(m)) roof++; else wall++; } else merged++; }); let st = null; try { const x = amb?.modules?.get?.('night')?.stats?.(); st = x ? { glass: x.glass, win: x.win } : null; } catch {} return { roofGlassWithLitAttr: roof, otherGlassWithLitAttr: wall, otherMeshesWithLitAttr: merged, night: st }; };
+  T.roofUnlit = (on) => { if (on) { const before = Z.litCount(); keep.ru = []; scene.traverse((m) => { if (m.isMesh && m.userData?.ambWin && m.geometry?.attributes?.aAmbWin && roofGlass(m)) { keep.ru.push([m, m.geometry.attributes.aAmbWin]); m.geometry.deleteAttribute('aAmbWin'); } }); return `before ${JSON.stringify(before)} after ${JSON.stringify(Z.litCount())}`; } for (const [m, a] of keep.ru ?? []) m.geometry.setAttribute('aAmbWin', a); keep.ru = null; return `restored ${JSON.stringify(Z.litCount())}`; };
   T.slow = (on) => { const P = performance; if (on) { if (keep.now) return 'already'; const real = P.now.bind(P), t0 = real(); keep.now = real; P.now = () => t0 + (real() - t0) * 0.001; return 'on'; } if (keep.now) { delete P.now; if (P.now() < keep.now() - 5) P.now = keep.now; keep.now = null; } return 'off'; };
   return Object.keys(T);
 }
@@ -812,8 +817,9 @@ async function litPose(F, clip, pose, lab, rows, { step = 0.006, hour = null, hi
       if (row === 'pin') { const ap = await tog('pin', true); await sleep(2500); const m = await measure2(F, pose, clip, { step }); rec('pin', m, { applied: ap }); await attr('pin', 'still', m); await attr('pin', 'moving', m); out.probePin = await F.evaluate(() => window.__zf.probe(40)).catch((e) => scrub(e?.message)); log(lab, 'probe pinned: changing', JSON.stringify(out.probePin?.changing)); continue; }
       if (row === 'settled') { const m = await measure2(F, pose, clip, { step, wait: 700 }); rec('settled', m); continue; }
       if (row === 'step4') { const m = await measure2(F, pose, clip, { step: step / 4 }); rec('step4', m); continue; }
-      const ap = await tog(row, true); await sleep(row === 'perfHold' ? 3000 : 1200);
-      const m = await measure2(F, pose, clip, { step }); rec(row, m, { applied: ap }); if (row === 'inst' || row === 'glassPO' || row === 'glassOff' || row === 'pr15') { await attr(row, 'still', m); await attr(row, 'moving', m); }
+      const ap = await tog(row, true); await sleep(row === 'perfHold' || row === 'roofUnlit' ? 3000 : 1200);
+      if (row === 'roofUnlit') log(lab, 'lit attributes 3 s after the roof rule (nothing put them back)', JSON.stringify(await F.evaluate(() => window.__zf.litCount()).catch(() => null)));
+      const m = await measure2(F, pose, clip, { step }); rec(row, m, { applied: ap }); if (row === 'inst' || row === 'glassPO' || row === 'glassOff' || row === 'pr15' || row === 'roofUnlit') { await attr(row, 'still', m); await attr(row, 'moving', m); }
       out[row].undone = await tog(row, false); log(lab, 'row', row, 'undone', out[row].undone); await sleep(row === 'perfHold' ? 2500 : 600);
     } catch (e) { out[row] = { error: scrub(e?.message || e) }; log(lab, 'row', row, 'ERROR', out[row].error); }
   }
@@ -886,7 +892,10 @@ async function nightFlow() {
         const z = await litOpen(pk.id, label, true);
         if (z) { const KZ = await z.F.evaluate(() => window.__zf.kindPoses('in_hall')); const bz = Object.fromEntries((KZ?.poses ?? []).map((p) => [p.tag, p])); R.zoff = {}; for (const t of ['a', 'b']) if (bz[t]) R.zoff[t] = await litPose(z.F, z.clip, bz[t], `${label} hall ${t} zfix=off (12, no instanced)`, ['asis'], { hour: 12, hide: true }); }
       } else {
-        if (/\broof2\b/.test(MODE)) {
+        if (/\broof3\b/.test(MODE)) {
+          R.night = await litPose(o.F, o.clip, by.a, `${label} hall a (20)`, ['asis', 'roofUnlit', 'winOff'], { hour: 20 });
+          R.day = await litPose(o.F, o.clip, by.a, `${label} hall a (12)`, ['asis', 'roofUnlit'], { hour: 12 });
+        } else if (/\broof2\b/.test(MODE)) {
           log(label, 'hall settings', JSON.stringify(await o.F.evaluate(() => window.__zf.hallInfo()).catch(() => null)), 'depth', JSON.stringify(await o.F.evaluate(() => window.__zf.depth()).catch(() => null)));
           R.night = await litPose(o.F, o.clip, by.a, `${label} hall a (20)`, ['asis', 'glassPO', 'winOff'], { hour: 20 });
         } else if (/\broof\b/.test(MODE)) {
