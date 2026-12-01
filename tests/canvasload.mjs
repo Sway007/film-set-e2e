@@ -10,7 +10,8 @@ import { FE, BFF, OUT, launch, dismiss, sleep, log, result, save, shot, centreNo
 
 let CANVAS = process.env.CANVAS_ID; const CLONE_PREFIX = /^[0-9a-f]{8}$/.test(CANVAS || '') ? CANVAS : ''; if (CLONE_PREFIX) CANVAS = ''; // 8 hex: reuse that earlier clone of this Mac
 const SHARE_URL = process.env.SHARE_URL || '';
-if (!CANVAS && !SHARE_URL) throw new Error('CANVAS_ID or SHARE_URL input is required');
+const AGENTBUILD = process.env.MODE === 'agentbuild';
+if (!CANVAS && !SHARE_URL && !(AGENTBUILD && CLONE_PREFIX)) throw new Error('CANVAS_ID or SHARE_URL input is required');
 const cloneIds = { src: new Set(), copy: new Set() };
 const LOCKED = process.env.MODE === 'locked';
 const SECONDS = Math.max(6, Number(process.env.PLAY_SECONDS || 20));
@@ -129,11 +130,13 @@ try {
   if (process.env.CM_SHARE && !LOCKED) { await page.goto(`https://pr-11305.cinemap.space/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   // Sway 11-28: a share link instead of a canvas id: clone it into the signed-in account (克隆项目 / Clone Project) and measure the copy.
   // RESHOOT reuses the newest clone this Mac made (cloned-canvas.txt of an earlier run) instead of cloning again.
-  if (SHARE_URL && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait', 'cardtimes'].includes(process.env.MODE) && !CANVAS) {
+  if ((SHARE_URL || (AGENTBUILD && CLONE_PREFIX)) && ['reshoot', 'clipwait', 'clipfetch', 'locked', 'reshootwait', 'cardtimes', 'agentbuild'].includes(process.env.MODE) && !CANVAS) {
     const fs = await import('node:fs'), path = await import('node:path'); const root = path.dirname(OUT);
     const found = fs.readdirSync(root).map((d) => path.join(root, d, 'cloned-canvas.txt')).filter((f) => fs.existsSync(f) && (!CLONE_PREFIX || fs.readFileSync(f, 'utf8').trim().startsWith(CLONE_PREFIX))).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (found) { CANVAS = fs.readFileSync(found, 'utf8').trim().split(/\s+/)[0]; result.reusedClone = CANVAS.slice(0, 8); log('reusing clone', CANVAS.slice(0, 8)); }
   }
+  if (AGENTBUILD && !CANVAS && !SHARE_URL) throw new Error('agentbuild: no earlier clone on this Mac with that prefix');
+  if (AGENTBUILD && process.env.VERCEL_SHARE) { await page.goto(`https://${FE}/?_vercel_share=${process.env.VERCEL_SHARE}&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(4000); }
   if (SHARE_URL && !CANVAS) {
     await page.goto(SHARE_URL, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
     log('opened the share link — sign in in this window if asked; waiting up to 30 min for the Clone Project button');
@@ -220,7 +223,7 @@ try {
     if (nodes > 0) { ready = true; break; }
     // MODE=reshootwait: the canvas untouched may open on a view with no node in it (the saved viewport): the overview answer and the flow
     // wrapper are enough, nothing is moved
-    if (['reshootwait', 'cardtimes'].includes(process.env.MODE) && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
+    if (['reshootwait', 'cardtimes', 'agentbuild'].includes(process.env.MODE) && onCanvas && cmNodes.list.length && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.readyWithoutDomNodes = true; ready = true; break; }
     // MODE=locked only: the canvas is up but shows no node (a viewport left off the nodes): fit the view once (F)
     if (LOCKED && onCanvas && !result.fitted && Date.now() - (deadline - 3 * 60_000) > 40000 && (await page.locator('[data-testid="rf__wrapper"]').count().catch(() => 0))) { result.fitted = true; await page.mouse.move(800, 500); await page.keyboard.press('f').catch(() => {}); await sleep(3000); log('pressed F (no nodes in view)', await page.locator('.react-flow__node').count().catch(() => -1)); }
     // signed in somewhere else on TapNow (home page): go back to the canvas, at most every 20 s
@@ -290,6 +293,65 @@ try {
     L.reloadsAfterBack = navs - navs0; await shot(page, 'l-back');
     clearInterval(globalThis.__lockedTimer); log('cm net', JSON.stringify(result.cmNet)); log('locked seen (time, count)', JSON.stringify(result.lockedSeen)); log('probes', JSON.stringify({ shareOpenAt: L.shareOpenAt, shareLoadedAt: L.shareLoadedAt, backAt: L.backAt, starts: result.probeStarts, ends: result.probes, maxInflight: result.probeMaxInflight, mainCmTypes: result.mainCmTypes, mainVercelFetch: result.mainVercelFetch })); log('locked back', JSON.stringify({ evWhileAway: L.evWhileAway, evBeforeSynth: L.evBeforeSynth, synthFocusAt: L.synthFocusAt ?? null, evEnd: await lkEv(), cmJwtAfterShare: L.cmJwtAfterShare, clearedAt: L.clearedAt, cinemapFrameAt: L.cinemapFrameAt, coverOkAt: L.coverOkAt, reloads: L.reloadsAfterBack, last: L.back[L.back.length - 1] }));
     throw Object.assign(new Error('locked done'), { done: true });
+  }
+  if (AGENTBUILD) {
+    // Sway 12-01 (CM-1025 4.3 speed check): ONE new film set built through the canvas agent, as a person asks for it (SENTENCE), then the
+    // canvas left untouched until the job ends. Kept: the agent-gateway calls (status, method, path), every CineMap job / world read the
+    // page makes (job label j1.., status, stage, pct, shots count, error / failure code), new canvas nodes, the shot clip cards' states and
+    // the clip render frame. Job ids are replaced by labels (public repo); times are seconds after the sentence was sent.
+    const ab = (result.agentbuild = { gateway: [], jobs: [], world: [], cards: [], timeline: [], frameAt: null, goneAt: null, firstNewNodeAt: null, firstJobAt: null, endedAt: null, final: null });
+    let tS = null; const s = () => (tS ? Math.round((Date.now() - tS) / 1000) : -1);
+    const firstScenes = new Set((cmNodes.first || []).map((n) => n.data.cinemap?.scene_id).filter(Boolean));
+    const jobLab = new Map(); const lab = (id) => { if (!id) return null; if (!jobLab.has(id)) jobLab.set(id, `j${jobLab.size + 1}`); return jobLab.get(id); };
+    const last = new Map();
+    page.on('response', async (r) => { if (!tS) return; const u = r.url(); const { host, path: p } = pathCut(u); const m = r.request().method();
+      if (/agent-gateway/.test(u) && m !== 'GET' && ab.gateway.length < 40) { ab.gateway.push(`${s()}s ${r.status()} ${m} ${p.replace(/^\/api\/agent-gateway(-stream)?\/v1/, '').slice(0, 60)}`); return; }
+      const jm = /\/external-apps\/cinemap\/(jobs|worlds)\/([0-9a-zA-Z_-]+)(\/[a-z-]+)?(\?|$)/.exec(u); if (!jm || host !== 'fe') return;
+      if (m !== 'GET') { ab.world.push(`${s()}s ${r.status()} ${m} ${jm[1]}${jm[3] || ''}`); return; }
+      if (r.status() >= 300) { const k = `${jm[1]}:${r.status()}`; if (last.get(k) == null && ab.world.length < 60) { last.set(k, 1); ab.world.push(`${s()}s ${r.status()} GET ${jm[1]}`); } return; }
+      let d; try { d = await r.json(); } catch { return; } const w = d?.data ?? d; if (!w || typeof w !== 'object') return;
+      const isJob = jm[1] === 'jobs'; if (!isJob && firstScenes.has(jm[2])) return;
+      const id = isJob ? jm[2] : w.job_id || null; const pr = w.progress || {};
+      const row = { t: s(), what: isJob ? 'job' : 'world', job: lab(id), status: w.status ?? null, stage: typeof (pr.stage ?? w.stage) === 'string' ? String(pr.stage ?? w.stage).slice(0, 24) : null, pct: typeof pr.pct === 'number' ? Math.round(pr.pct) : typeof pr.percent === 'number' ? Math.round(pr.percent) : null,
+        shots: Array.isArray(w.result?.shots) ? w.result.shots.length : Array.isArray(w.shots) ? w.shots.length : null, code: w.error_code ? scrub(w.error_code).slice(0, 40) : null, failure: w.failure_code ? scrub(w.failure_code).slice(0, 40) : null, needsUser: w.needs_user ? true : undefined };
+      if (isJob && ab.firstJobAt === null) { ab.firstJobAt = row.t; log('first job read at', row.t, 's'); }
+      const key = `${row.what}:${row.job}`; const sig = JSON.stringify([row.status, row.stage, row.shots, row.code, row.failure, row.pct == null ? null : Math.floor(row.pct / 20)]);
+      if (last.get(key) !== sig && ab.jobs.length < 200) { last.set(key, sig); ab.jobs.push(row); log('job', JSON.stringify(row)); }
+      if (isJob && ['succeeded', 'failed', 'cancelled'].includes(row.status) && !ab.final) { ab.final = row; ab.endedAt = row.t; log('job ended', row.status, 'at', row.t, 's'); } });
+    if (await page.getByText('Front desk', { exact: true }).nth(1).isVisible().catch(() => false)) { await page.mouse.click(631, 40); await sleep(1500); }
+    const nodes0 = await page.locator('.react-flow__node').count().catch(() => 0); ab.nodes0 = nodes0; ab.worldCards0 = (cmNodes.first || []).filter((n) => n.type === 'cinemap-world').length;
+    await page.keyboard.press('/'); await sleep(1500);
+    const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}${a.getAttribute('contenteditable') ? '[ce]' : ''}` : null; });
+    ab.focus = await focused(); if (!/\[ce\]|textarea|input/.test(ab.focus || '')) { await page.mouse.click(700, 450); await page.keyboard.press('/'); await sleep(1500); ab.focus = `${await focused()} (after click)`; }
+    if (!/\[ce\]|textarea/.test(ab.focus || '')) throw new Error('agentbuild: the agent input did not take focus; nothing sent');
+    await page.keyboard.type(process.env.SENTENCE, { delay: 20 }); await sleep(500);
+    ab.typed = await page.evaluate(() => { const a = document.activeElement; return a ? (a.value ?? a.textContent ?? '').length : 0; });
+    await page.keyboard.press('Enter'); tS = Date.now(); ab.sentAtIso = new Date(tS).toISOString(); await shot(page, 'ab-sent'); log('sent the build sentence', JSON.stringify({ focus: ab.focus, typed: ab.typed, at: ab.sentAtIso }));
+    const cardsNow = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="cinemap-shot-clip"]')].map((e) => e.getAttribute('data-cinemap-clip-state') || '?').join(',')).catch(() => '');
+    const WAIT_MS = Math.min(45, Number(process.env.CYCLES || 40)) * 60_000; let lastCards = null, quietSince = null;
+    while (Date.now() - tS < WAIT_MS) {
+      const c = await census(); const n = c.byKind?.clipRender?.n || 0; const t = s();
+      if (n && ab.frameAt === null) { ab.frameAt = t; log('clip render frame up at', t, 's'); } if (!n && ab.frameAt !== null && ab.goneAt === null) { ab.goneAt = t; log('clip render frame gone at', t, 's'); }
+      if (n) ab.goneAt = null;
+      if (ab.firstNewNodeAt === null && (c.nodes || 0) > nodes0) { ab.firstNewNodeAt = t; log('new node on the canvas at', t, 's'); }
+      const cards = await cardsNow(); if (cards !== lastCards && ab.cards.length < 80) { ab.cards.push(`${t}s ${cards}`); lastCards = cards; }
+      if (ab.timeline.length < 400 && (ab.timeline.length === 0 || t - ab.timeline[ab.timeline.length - 1].t >= 30)) ab.timeline.push({ t, frame: n, nodes: c.nodes });
+      // done: the job ended and no clip render frame / rendering card for 90 s (clips the job's shots start render in this page)
+      const busy = n > 0 || /rendering|queued|pending|uploading/.test(cards);
+      if (ab.final && !busy) { quietSince ??= Date.now(); if (Date.now() - quietSince > 90000) break; } else quietSince = null;
+      if (t > 0 && t % 300 < 6) await shot(page, `ab-${t}s`);
+      await sleep(5000);
+    }
+    ab.waitedS = s(); log('agentbuild', JSON.stringify(ab));
+    await shot(page, 'ab-end');
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    const r1 = Date.now() + 120000; while (Date.now() < r1 && !(await page.locator('.react-flow__node').count().catch(() => 0))) await sleep(2000); await sleep(15000);
+    const clean = (v) => (typeof v === 'string' ? scrub(v).slice(0, 120) : v ?? null);
+    result.cinemapNodesNew = cmNodes.list.filter((x) => !firstScenes.has(x.data.cinemap?.scene_id)).map((x) => { const c = x.data.cinemap; const clip = c.clip || null;
+      return { type: x.type, role: c.role ?? (x.type === 'cinemap-world' ? 'world' : null), status: c.status ?? null, job: lab(c.job_id) ?? null, shots: Array.isArray(c.shots) ? c.shots.length : null, hasSrc: !!x.data.src, hasThumb: !!c.thumb_url, error: clean(c.error_code ?? null), failure: clean(c.failure_code ?? null), clip: clip ? { state: clip.state, code: clip.code ?? null, reason: clean(clip.reason), attempts: clip.attempts ?? null } : null }; });
+    result.worldCardsAfter = cmNodes.list.filter((x) => x.type === 'cinemap-world').length;
+    log('new cinemap nodes after reload', JSON.stringify(result.cinemapNodesNew)); await shot(page, 'ab-reloaded');
+    throw Object.assign(new Error('agentbuild done'), { done: true });
   }
   if (process.env.MODE === 'reshootwait') {
     // Sway 11-30 (#11720 + #11727 + CineMap #2297 check): ONE reshoot, then the canvas left untouched (no mouse, no keys, no F): when the shot
