@@ -308,8 +308,9 @@ async function surfaces(F, pose, top) {
 // zfixoff = open worlds with ?zfix=off (only kinds built in this page are left untreated: server-built kinds stay treated); var:<name> = the
 // label of this run's variant (before | on | off), used to keep close-ups and geometry sums on this Mac and compare them with other variants'.
 const EDGEV = /\bedgeview\b/.test(MODE); // world-edge soft fade check (?amb=off), see edgeFlow
-const LIT = /\blit\b/.test(MODE); // lighting pinned + one toggle at a time, see litFlow
-const KINDS = !LIT && /\bkinds\b|\bboth\b/.test(MODE), CLASS = !LIT && ((!/\bkinds\b/.test(MODE) && !EDGEV) || /\bboth\b/.test(MODE));
+const NIGHT = /\bnight\b/.test(MODE); // the night reproduced by day, see nightFlow
+const LIT = !NIGHT && /\blit\b/.test(MODE); // lighting pinned + one toggle at a time, see litFlow
+const KINDS = !LIT && !NIGHT && /\bkinds\b|\bboth\b/.test(MODE), CLASS = !LIT && !NIGHT && ((!/\bkinds\b/.test(MODE) && !EDGEV) || /\bboth\b/.test(MODE));
 const ZOFF = /zfixoff/.test(MODE);
 const VAR = /var:([a-z0-9]+)/i.exec(MODE)?.[1] ?? (ZOFF ? 'off' : 'on');
 const VARS = ['before', 'on', 'off', 'edge', 'edge2']; // variants compared on this Mac (edge = Cinemap #2302 edge-soft fix build, 12-01)
@@ -691,7 +692,10 @@ function installLit() {
       const L = lightStats(), ao = L?.ao ?? null; let instVer = 0, instCnt = 0, vis = 0, lam = 0, std = 0, other = 0, mver = 0, gver = 0;
       scene.traverse((m) => { if (!(m.isMesh || m.isInstancedMesh) || !Z.effVis(m)) return; vis++; const mt = [].concat(m.material)[0]; if (mt?.isMeshLambertMaterial) lam++; else if (mt?.isMeshStandardMaterial) std++; else other++; mver += mt?.version ?? 0; gver += m.geometry?.attributes?.position?.version ?? 0; if (m.isInstancedMesh) { instVer += m.instanceMatrix?.version ?? 0; instCnt += m.count; } });
       const e = cam.matrixWorld.elements, pe = cam.projectionMatrix.elements; let cs = 0, ps = 0; for (let i = 0; i < 16; i++) { cs += e[i] * (i + 1); ps += pe[i] * (i + 1); }
+      let nl = 0, li = 0, lp = 0; scene.traverse((l) => { if (!l.isLight || !Z.effVis(l)) return; nl++; li += l.intensity * (1 + (l.color?.r ?? 0)); if (l.isPointLight || l.isSpotLight) lp += (l.position.x + 2 * l.position.y + 3 * l.position.z) * (l.intensity > 0 ? 1 : 0); });
+      const nr = scene.getObjectByName('ambience-night');
       rows.push({
+        lights: nl, lightI: li, lightP: lp, nightOn: nr ? nr.children.filter((c) => c.visible).length : null,
         hour: W.hourVis?.h, sunX: sun?.position.x, sunY: sun?.position.y, sunZ: sun?.position.z, sunI: sun?.intensity, shI: sun?.shadow?.intensity, shHalf: sun?.shadow?.camera?.right, shBias: sun?.shadow?.bias,
         shUpd: L ? +String(L.shadowUpdates).split('/')[0] : null, texel: L?.texel_cm, aoK: ao?.k, aoRan: ao?.ran, aoOwed: ao?.owed, edgeVis: ao?.edge?.vis, aoSkip: ao?.skip ?? null, aoWhy: ao?.why ?? null,
         calls: R.info?.render?.calls, tris: R.info?.render?.triangles, pr: R.getPixelRatio?.(), cw: R.domElement.width, cam: +cs.toFixed(6), proj: +ps.toFixed(6),
@@ -722,11 +726,14 @@ function installLit() {
   // ---- toggles: (true) applies, (false) undoes; all in this page only ----
   const T = (Z.tog = {}), keep = {}; Z.pre = new Set();
   { const p0 = scene.onBeforeRender; scene.onBeforeRender = function (...a) { const r = p0?.apply(this, a); for (const f of Z.pre) { try { f(); } catch {} } return r; }; } // after the ambience step, before the draw
-  T.pin = (on) => { if (on) { if (!keep.pin) keep.pin = W.pinFilmHour?.(12) ?? null; return keep.pin ? `pinned ${W.hourVis?.pin}` : 'nohook'; } keep.pin?.(); keep.pin = null; return 'released'; };
+  T.pin = (on, h = 12) => { if (on) { if (!keep.pin) keep.pin = W.pinFilmHour?.(h) ?? null; return keep.pin ? `pinned ${W.hourVis?.pin}` : 'nohook'; } keep.pin?.(); keep.pin = null; return 'released'; };
   T.shadow0 = (on) => { if (on) { keep.sh = () => { const s = W.sun; if (s?.shadow) s.shadow.intensity = 0; }; Z.pre.add(keep.sh); return W.sun?.shadow ? 'on' : 'nosun'; } Z.pre.delete(keep.sh); return 'off'; };
   T.aoHeld = (on) => { if (on) { if (!amb?.holdStill) return 'nohook'; keep.ao ??= amb.holdStill(); return `held ${amb.aoHeld}`; } keep.ao?.(); keep.ao = null; return 'released'; };
   T.inst = (on) => { if (on) { keep.inst = []; scene.traverse((m) => { if (m.isInstancedMesh) { keep.inst.push([m, m.layers.mask]); m.layers.mask = 0; } }); return `masked ${keep.inst.length}`; } let lost = 0; for (const [m, k] of keep.inst ?? []) { if (m.layers.mask !== 0) lost++; m.layers.mask = k; } keep.inst = null; return `restored (mask overwritten on ${lost})`; };
   T.perfHold = (on) => { const P = window.__perf; if (on) { if (!P?.hold) return 'noperf'; keep.ph ??= P.hold(); return `holding ${P.holding()}`; } keep.ph?.(); keep.ph = null; return 'released'; };
+  // night layer (lamp halos, light pools on the ground, up to 6 point lights by the nearest lit lamps) and the interior lamp pool: not drawn
+  T.nightOff = (on) => { const r = scene.getObjectByName('ambience-night'); if (!r) return 'absent'; if (on) { keep.nt = () => { r.visible = false; }; Z.pre.add(keep.nt); return `hidden (${r.children.filter((c) => c.visible).length} children were on)`; } Z.pre.delete(keep.nt); r.visible = true; return 'shown'; };
+  T.lampsOff = (on) => { const r = scene.getObjectByName('interior-lamps'); if (!r || r.parent !== scene) return 'absent'; if (on) { keep.lp = () => { r.visible = false; }; Z.pre.add(keep.lp); return 'hidden'; } Z.pre.delete(keep.lp); r.visible = true; return 'shown'; };
   T.slow = (on) => { const P = performance; if (on) { if (keep.now) return 'already'; const real = P.now.bind(P), t0 = real(); keep.now = real; P.now = () => t0 + (real() - t0) * 0.001; return 'on'; } if (keep.now) { delete P.now; if (P.now() < keep.now() - 5) P.now = keep.now; keep.now = null; } return 'off'; };
   return Object.keys(T);
 }
@@ -755,12 +762,25 @@ async function measure2(F, pose, clip, { step = 0.006, wait = 140, stills = 8, n
 const cells = (map) => map.map((v, k) => [k, v]).filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `${k % 16},${(k / 16) | 0}:${v}`).join(' '); // column,row:per mille (16 x 10, row 0 = top)
 
 /** one pose: the rows asked for; pin stays on from row "pin" to the end */
-async function litPose(F, clip, pose, lab, rows, { step = 0.006 } = {}) {
-  const out = {}; const tog = (n, on) => F.evaluate(({ n, on }) => window.__zf.tog[n](on), { n, on }).catch((e) => `error ${scrub(e?.message)}`);
+async function litPose(F, clip, pose, lab, rows, { step = 0.006, hour = null, hide = false } = {}) {
+  const out = {}; const tog = (n, on, arg) => F.evaluate(({ n, on, arg }) => window.__zf.tog[n](on, arg ?? undefined), { n, on, arg: arg ?? null }).catch((e) => `error ${scrub(e?.message)}`);
   const rec = (k, m, extra = {}) => { out[k] = { still: m.still.rate, sPx1: m.still.px1 ?? null, sPx3: m.still.px3, rate: m.moving.rate, px1: m.moving.px1, px3: m.moving.px3, chg: m.moving.changeRate, drift: m.drift, dv: m.dv, lum: m.lum ?? null, ...extra }; log(lab, 'row', k, JSON.stringify(out[k])); };
   const attr = async (k, which, m) => { const top = m[which].top ?? []; if (!top.length) return; await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: pose.P, T: pose.T }); await sleep(500); const a = await F.evaluate(({ pts, scale }) => window.__zf.attr(pts, scale), { pts: top.slice(0, 36).map((t) => ({ x: t.x, y: t.y })), scale: SCALE }).catch((e) => ({ error: scrub(e?.message) })); out[k][`${which}Attr`] = a; log(lab, 'row', k, which, 'pixels: cells', cells(m[which].map), '| surfaces', JSON.stringify(a)); };
+  if (hour != null) { log(lab, 'pin first', await tog('pin', true, hour)); await sleep(5000); }
+  if (hide) { log(lab, 'instanced meshes not drawn for every row', await tog('inst', true)); await sleep(800); }
+  const shotAt = async () => page.screenshot({ clip, type: 'png', timeout: 30000 });
   for (const row of rows) {
     try {
+      // pop: what changes on screen between 0.1 s and 1.7 s after the camera stops (the stopped-camera fine shadows and edge lines fade in), and from 1.7 s to 3.3 s (nothing should)
+      if (row === 'pop' || row === 'popHeld') {
+        const ap = row === 'popHeld' ? await tog('aoHeld', true) : null; const set = (P, T) => F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P, T });
+        await set(pose.P.map((v, j) => v + pose.U[j] * 0.006), pose.T.map((v, j) => v + pose.U[j] * 0.006)); await sleep(150); await set(pose.P, pose.T); await sleep(100);
+        const keepAwake = () => F.evaluate(() => { try { window.__nodeIdle?.wake?.('zf'); } catch {} });
+        const A = await shotAt(); await keepAwake(); await sleep(800); await keepAwake(); await sleep(800); const B = await shotAt(); await keepAwake(); await sleep(800); await keepAwake(); await sleep(800); const C = await shotAt();
+        const d = (a, b) => dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: a.toString('base64'), b: b.toString('base64') });
+        out[row] = { applied: ap, justStopped_vs_settled: await d(A, B), settled_vs_later: await d(B, C), ao: await F.evaluate(() => { try { const a = window.__workshop.ambience.modules.get('light').stats().ao; return a ? { k: a.k, skip: a.skip, edgeVis: a.edge?.vis ?? null } : null; } catch { return null; } }) };
+        if (ap) out[row].undone = await tog('aoHeld', false); log(lab, 'row', row, '(mean luma diff, per mille px >= 24 / >= 48)', JSON.stringify(out[row])); continue;
+      }
       if (row === 'old') { await F.evaluate(() => { window.__zf.free = false; }); const m = await measure(F, pose, clip, { step }); await F.evaluate(() => { window.__zf.free = true; }); rec('old', m, { via: await F.evaluate(() => window.__zf.via) }); continue; }
       if (row === 'asis') {
         const m = await measure2(F, pose, clip, { step, name: `${lab}-lit` }); rec('asis', m, { via: await F.evaluate(() => window.__zf.via) });
@@ -777,6 +797,7 @@ async function litPose(F, clip, pose, lab, rows, { step = 0.006 } = {}) {
       out[row].undone = await tog(row, false); log(lab, 'row', row, 'undone', out[row].undone); await sleep(row === 'perfHold' ? 2500 : 600);
     } catch (e) { out[row] = { error: scrub(e?.message || e) }; log(lab, 'row', row, 'ERROR', out[row].error); }
   }
+  if (hide) log(lab, 'instanced meshes back', await tog('inst', false));
   log(lab, 'pin released', await tog('pin', false));
   return out;
 }
@@ -825,6 +846,34 @@ async function litFlow() {
   }
 }
 
+// MODE night (12-01, after run 166): W2 / W3 flipped 6 to 150 times more in the night runs (157 / 158, world hour 20 from the wall clock) than by day
+// with the same geometry. The night is reproduced by day: the shown hour pinned at 20, then one thing off at a time (the night layer, the interior
+// lamp pool, sun / moon shadow, fine shadows, instanced meshes). W1: zfix=off against on with the walking crowd not drawn, and the stop pop.
+async function nightFlow() {
+  const L = (result.night = {});
+  let picks = null; for (const f of [KEEPK.replace(/\.json$/, '-wide.json'), KEEPK]) { try { picks = JSON.parse(fs.readFileSync(f, 'utf8')); if (picks?.length) break; } catch {} }
+  if (!picks?.length) throw new Error('no kept kind worlds (run a kinds mode first)');
+  const FROM = +(/from:(\d)/.exec(MODE)?.[1] ?? 1), ONLY = +(/only:(\d)/.exec(MODE)?.[1] ?? 0);
+  for (const [i, pk] of picks.entries()) {
+    const label = `W${i + 1}`; if (i + 1 < FROM || (ONLY && i + 1 !== ONLY)) continue;
+    try {
+      const o = await litOpen(pk.id, label); if (!o) continue; const R = (L[label] = { env: o.env });
+      const KP = await o.F.evaluate(() => window.__zf.kindPoses('in_hall')); if (!KP) { log(label, 'in_hall not in the scene'); continue; }
+      const by = Object.fromEntries(KP.poses.map((p) => [p.tag, p]));
+      if (i === 0) {
+        R.a = await litPose(o.F, o.clip, by.a, `${label} hall a (12, no instanced)`, ['asis', 'pop', 'popHeld', 'aoHeld', 'shadow0', 'step4'], { hour: 12, hide: true });
+        R.b = await litPose(o.F, o.clip, by.b, `${label} hall b (12, no instanced)`, ['asis', 'pop'], { hour: 12, hide: true });
+        const z = await litOpen(pk.id, label, true);
+        if (z) { const KZ = await z.F.evaluate(() => window.__zf.kindPoses('in_hall')); const bz = Object.fromEntries((KZ?.poses ?? []).map((p) => [p.tag, p])); R.zoff = {}; for (const t of ['a', 'b']) if (bz[t]) R.zoff[t] = await litPose(z.F, z.clip, bz[t], `${label} hall ${t} zfix=off (12, no instanced)`, ['asis'], { hour: 12, hide: true }); }
+      } else {
+        R.day = await litPose(o.F, o.clip, by.a, `${label} hall a (12)`, ['old', 'asis', 'pop'], { hour: 12 });
+        R.night = await litPose(o.F, o.clip, by.a, `${label} hall a (20)`, ['old', 'asis', 'nightOff', 'lampsOff', 'shadow0', 'aoHeld', 'inst', 'perfHold', 'step4', 'pop'], { hour: 20 });
+        log(label, 'env after the night rows', JSON.stringify(await o.F.evaluate(() => { const e = window.__zf.env(); return { hour: e.hour, pin: e.pin, light: e.light, ao: e.ao }; }).catch(() => null)));
+      }
+    } catch (e) { log('NIGHT', label, 'ERROR', scrub(e?.message || e)); }
+  }
+}
+
 try {
   await dec.goto('about:blank'); await dec.evaluate(decInstall); await dec.evaluate(decDiff);
   if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
@@ -833,6 +882,7 @@ try {
   result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS, 'edgeview', EDGEV, 'lit', LIT);
   if (CLASS) { try { await classroomFlow(); } catch (e) { result.classError = scrub(e?.message || e); log('CLASSROOM ERROR', result.classError); } }
   if (KINDS) { try { await kindsFlow(); } catch (e) { result.kindsError = scrub(e?.message || e); log('KINDS ERROR', result.kindsError); } }
+  if (NIGHT) { try { await nightFlow(); } catch (e) { result.nightError = scrub(e?.message || e); log('NIGHT ERROR', result.nightError); } }
   if (LIT) { try { await litFlow(); } catch (e) { result.litError = scrub(e?.message || e); log('LIT ERROR', result.litError); } }
   if (EDGEV) { try { await edgeFlow(); } catch (e) { result.edgeError = scrub(e?.message || e); log('EDGE ERROR', result.edgeError); } }
 } catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); }
