@@ -141,10 +141,11 @@ try {
     // no clone left on this Mac: a canvas of the signed-in account from its home page (the first canvas link), and with NEW_CANVAS=1 a new
     // canvas made from that canvas's sidebar (Canvases "+"), so the build lands on an empty canvas
     await page.goto(`https://${FE}/home?bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
-    const tH = Date.now(); let href = null; while (Date.now() - tH < 120000 && !href) { await sleep(3000); href = await page.evaluate(() => { const a = [...document.querySelectorAll('a[href*="/p/"]')].map((x) => x.getAttribute('href')).find((h) => /\/p\/[0-9a-f-]{36}/.test(h)); return a || null; }).catch(() => null); }
+    const tH = Date.now(); let href = null; while (Date.now() - tH < 30000 && !href) { await sleep(3000); href = await page.evaluate(() => { const a = [...document.querySelectorAll('a[href*="/p/"]')].map((x) => x.getAttribute('href')).find((h) => /\/p\/[0-9a-f-]{36}/.test(h)); return a || null; }).catch(() => null); }
+    if (!href) { const np = page.getByRole('button', { name: /^(New Project|新建项目)$/ }); if (await np.count().catch(() => 0)) { await np.first().click().catch(() => {}); for (let i = 0; i < 60 && !/\/p\/[0-9a-f-]{36}/.test(page.url()); i++) await sleep(1000); const q = page.url().match(/\/p\/[0-9a-f-]{36}/); if (q) { href = q[0]; result.newProject = true; log('new project from home'); } } }
     const m = href && href.match(/\/p\/([0-9a-f-]{36})/); if (!m) { result.home = await page.evaluate(() => ({ path: location.pathname.slice(0, 20), links: document.querySelectorAll('a').length, buttons: [...document.querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 20)).filter(Boolean).slice(0, 25) })).catch(() => null); log('home', JSON.stringify(result.home)); await shot(page, 'ab-home'); throw new Error('agentbuild: no canvas link on the home page'); }
     CANVAS = m[1]; result.pickedFromHome = true;
-    if (process.env.NEW_CANVAS === '1') {
+    if (process.env.NEW_CANVAS === '1' && !result.newProject) {
       await page.goto(`https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(15000);
       const sw = page.getByRole('button', { name: /^Switch to / }); if (await sw.count().catch(() => 0)) { await sw.first().click().catch(() => {}); await sleep(15000); }
       await dismiss(page); const u0 = page.url();
