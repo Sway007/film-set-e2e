@@ -20,6 +20,18 @@ const { ctx, page } = await launch();
 // Every node stamped data.cinemap, as the canvas's overview answers carry them (latest answer wins).
 const cmNodes = { list: [] };
 page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/overview/.test(r.url())) return; try { const d = await r.json(); const out = []; const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.data?.cinemap && (o.id || o.node_id)) out.push(o); if (o.id && o.type && o.position) all.push(o); Object.values(o).forEach(walk); } }; const all = []; walk(d); if (out.length) { cmNodes.list = out; cmNodes.first ||= out; cmNodes.all = all; } } catch {} });
+// Sway 12-01 (CM-1025 #11832 / #2313 regression): in locked mode, every CineMap job / world read the page makes through the BFF, as
+// field names, statuses and counts only (is there an `unfinished`?), and the headers of one BFF call to repeat the reads ourselves.
+const ufReads = []; let bffHdr = null;
+if (LOCKED) page.on('response', async (r) => { const u = r.url(); let x; try { x = new URL(u); } catch { return; } if (x.host !== FE || !/^\/api\//.test(x.pathname)) return;
+  if (!bffHdr && /\/api\/bff\//.test(x.pathname)) { try { bffHdr = await r.request().allHeaders(); } catch {} }
+  const jm = /\/external-apps\/cinemap\/(jobs|worlds)\/[0-9a-zA-Z_-]+(\?|$)/.exec(x.pathname + (x.search ? '?' : '')); if (!jm || r.request().method() !== 'GET' || ufReads.length >= 30) return;
+  let d = null; try { d = await r.json(); } catch {} ufReads.push({ via: 'page', ...ufShape(jm[1], r.status(), d) }); });
+const ufShape = (what, status, d) => { const w = d?.data ?? d; const o = { what, http: status };
+  if (w && typeof w === 'object') { o.keys = Object.keys(w).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40); o.status = typeof w.status === 'string' ? w.status.slice(0, 20) : null; o.errorCode = typeof w.error_code === 'string' ? w.error_code.slice(0, 30) : w.error_code ?? null;
+    o.resultKeys = w.result && typeof w.result === 'object' ? Object.keys(w.result).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 20) : null; o.shots = Array.isArray(w.result?.shots) ? w.result.shots.length : Array.isArray(w.shots) ? w.shots.length : null;
+    o.unfinished = 'unfinished' in w || (w.result && typeof w.result === 'object' && 'unfinished' in w.result); o.code = typeof w.code === 'string' ? w.code.slice(0, 30) : undefined; }
+  return o; };
 // MODE=cardtimes: every node list / overview answer of the canvas, kept in memory (times and states are printed, nothing else)
 const rawNodes = new Map();
 if (process.env.MODE === 'cardtimes') page.on('response', async (r) => { if (!/\/canvases\/[^/]+\/(nodes|overview)(\?|$)/.test(r.url()) || r.status() >= 300) return; try { const d = await r.json(); const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.id && o.type && (o.position || o.data)) { const prev = rawNodes.get(o.id) || {}; rawNodes.set(o.id, { ...prev, ...o, data: { ...(prev.data || {}), ...(o.data || {}) } }); } Object.values(o).forEach(walk); } }; walk(d); } catch {} });
@@ -284,6 +296,20 @@ try {
     L.onCanvas = await lockedState(); L.onCanvas.vercelFrames = vercelFrames(); await shot(page, 'l-canvas'); log('locked on canvas', JSON.stringify(L.onCanvas));
     L.open = await openFilmSet(); await sleep(10000);
     L.opened = await lockedState(); L.opened.vercelFrames = vercelFrames(); L.opened.frameHosts = frameHosts(); log('cm net so far', JSON.stringify(result.cmNet)); L.opened.viewers = await cmViewers(); await shot(page, 'l-opened'); log('locked opened', JSON.stringify({ open: L.open, ...L.opened }));
+    // CM-1025 regression on a finished set: no「Not finished」tag on the card or in the opened view, what the opened view says, the world
+    // card's data.cinemap fields; then the world and its latest job read again through the BFF (names / statuses / counts only)
+    const U = (result.unfinishedCheck = {});
+    U.dom = await page.evaluate(() => { const d = document.querySelector('[data-testid="cinemap-world-detail-dialog"]'); const txt = (d?.textContent || '');
+      return { tag: document.querySelectorAll('[data-testid="cinemap-world-unfinished-tag"]').length, detailBar: document.querySelectorAll('[data-testid="cinemap-world-detail-unfinished"]').length,
+        notFinishedText: /Not finished|未完成|Time ran out before the build/.test(document.body.textContent || ''), dialog: !!d, dialogReady: /\bReady\b|已就绪|就绪/.test(txt),
+        dialogStatusWords: (txt.match(/\b(Ready|Building|Failed|Queued|Cancelled|Not finished)\b/g) || []).slice(0, 8) }; }).catch((e) => ({ error: String(e?.message).slice(0, 60) }));
+    const worlds = cmNodes.list.filter((n) => n.type === 'cinemap-world');
+    U.cards = worlds.slice(0, 6).map((n) => { const c = n.data.cinemap || {}; return { status: c.status ?? null, keys: Object.keys(c).filter((k) => /^[\w-]{1,32}$/.test(k)).slice(0, 40), unfinished: 'unfinished' in c, shots: Array.isArray(c.shots) ? c.shots.length : null, hasJob: !!c.job_id }; });
+    if (bffHdr) { const h = Object.fromEntries(Object.entries(bffHdr).filter(([k]) => !/^(cookie|content-length|host|:)/i.test(k))); U.active = [];
+      for (const n of worlds.slice(0, 4)) { const c = n.data.cinemap || {}; const q = `?bff_env=${BFF}`;
+        const get = async (what, id) => { if (!id) return; try { const r = await ctx.request.get(`https://${FE}/api/bff/external-apps/cinemap/${what}/${id}${q}`, { headers: h, timeout: 30000 }); let d = null; try { d = await r.json(); } catch {} U.active.push(ufShape(what, r.status(), d)); return d?.data ?? d; } catch (e) { U.active.push({ what, error: scrub(e?.message).slice(0, 60) }); } };
+        const w = await get('worlds', c.scene_id); await get('jobs', w?.latest_job_id || c.job_id); } } else U.active = 'no BFF call seen';
+    U.pageReads = ufReads; await shot(page, 'l-unfinished'); log('unfinished check', JSON.stringify(U));
     // how the canvas tab sees the switch (counts only): its visibility while the other tab is in front, and focus / visibility events after
     await page.evaluate(() => { const c = (window.__lkEv = { focus: 0, vis: 0, blur: 0, hidden: 0 }); window.addEventListener('focus', () => c.focus++); window.addEventListener('blur', () => c.blur++); document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? c.vis++ : c.hidden++)); }).catch(() => {});
     const lkEv = () => page.evaluate(() => ({ ...window.__lkEv, state: document.visibilityState, hasFocus: document.hasFocus() })).catch(() => null);
