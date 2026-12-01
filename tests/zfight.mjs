@@ -301,9 +301,11 @@ async function surfaces(F, pose, top) {
 // ---- CM-1025 #2301 check (11-30): MODE tokens: kinds = the worlds holding the kinds the coplanar scan flagged worst; both = classroom + those;
 // zfixoff = open worlds with ?zfix=off (only kinds built in this page are left untreated: server-built kinds stay treated); var:<name> = the
 // label of this run's variant (before | on | off), used to keep close-ups and geometry sums on this Mac and compare them with other variants'.
-const KINDS = /\bkinds\b|\bboth\b/.test(MODE), CLASS = !/\bkinds\b/.test(MODE) || /\bboth\b/.test(MODE);
+const EDGEV = /\bedgeview\b/.test(MODE); // world-edge soft fade check (?amb=off), see edgeFlow
+const KINDS = /\bkinds\b|\bboth\b/.test(MODE), CLASS = (!/\bkinds\b/.test(MODE) && !EDGEV) || /\bboth\b/.test(MODE);
 const ZOFF = /zfixoff/.test(MODE);
 const VAR = /var:([a-z0-9]+)/i.exec(MODE)?.[1] ?? (ZOFF ? 'off' : 'on');
+const VARS = ['before', 'on', 'off', 'edge']; // variants compared on this Mac (edge = Cinemap #2302 edge-soft fix build, 12-01)
 const CLOSE = path.join(os.homedir(), '.film-set-e2e', 'zfight-close'); fs.mkdirSync(CLOSE, { recursive: true }); // close-ups and sums, Mac only
 const KEEPK = path.join(os.homedir(), '.film-set-e2e', 'zfight-kinds.json');
 const TARGETS = ['in_hall', 'in_mezzanine', 'in_colonnade', 'in_grand_stair', 'p_eu_haussmann'];
@@ -399,7 +401,7 @@ async function closeups(F, label, shots, clip) {
     const file = path.join(CLOSE, `${label}-${s.tag}-${VAR}.png`); const buf = await page.screenshot({ clip, type: 'png', timeout: 30000 }).catch(() => null); if (!buf) continue; fs.writeFileSync(file, buf);
     fs.writeFileSync(path.join(OUT, `close-${label}-${s.tag}.png`), buf);
     const cmp = {};
-    for (const v of ['before', 'on', 'off']) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-${s.tag}-${v}.png`); if (!fs.existsSync(f2)) continue; cmp[v] = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: buf.toString('base64'), b: fs.readFileSync(f2).toString('base64') }).catch((e) => scrub(e?.message)); }
+    for (const v of VARS) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-${s.tag}-${v}.png`); if (!fs.existsSync(f2)) continue; cmp[v] = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: buf.toString('base64'), b: fs.readFileSync(f2).toString('base64') }).catch((e) => scrub(e?.message)); }
     out[s.tag] = cmp;
   }
   return out;
@@ -408,7 +410,7 @@ async function closeups(F, label, shots, clip) {
 /** a geometry sum kept per variant on this Mac; logs only whether it equals the other variants' */
 function sumCompare(label, g) {
   if (!g) return null; const f = path.join(CLOSE, `${label}-sum-${VAR}.json`); fs.writeFileSync(f, JSON.stringify(g)); const out = { verts: g.verts };
-  for (const v of ['before', 'on', 'off']) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-sum-${v}.json`); if (!fs.existsSync(f2)) continue; const o = JSON.parse(fs.readFileSync(f2, 'utf8')); out[v] = o.verts !== g.verts ? 'verts differ' : Math.abs(o.sum - g.sum) < 1e-3 ? 'same' : `moved (|d| ${Math.abs(o.sum - g.sum).toFixed(3)})`; }
+  for (const v of VARS) { if (v === VAR) continue; const f2 = path.join(CLOSE, `${label}-sum-${v}.json`); if (!fs.existsSync(f2)) continue; const o = JSON.parse(fs.readFileSync(f2, 'utf8')); out[v] = o.verts !== g.verts ? 'verts differ' : Math.abs(o.sum - g.sum) < 1e-3 ? 'same' : `moved (|d| ${Math.abs(o.sum - g.sum).toFixed(3)})`; }
   return out;
 }
 
@@ -543,13 +545,76 @@ async function kindsFlow() {
   }
 }
 
+// ---- Cinemap #2302 check (12-01): MODE edgeview = the blank-world soft edge (editor-bridge.js softEdge, mesh 'edge-soft') with ?amb=off (no
+// horizon ring, so the soft edge is drawn): its material state, its alpha profile from the centre outwards, screenshots toward the edge kept on
+// this Mac (by world label / variant, diffed with other variants' shots), and in the same page the previous setting (y 0.15, polygonOffset -4,-4,
+// no alphaTest) re-applied for a same-page diff and a flip-rate sweep of both settings. Uses the kept kind worlds (W1 first) and stops at the first
+// world that has the soft edge.
+function installEdge() {
+  const W = window.__workshop, Z = window.__zf; const e = (() => { let x = null; W.scene.traverse((m) => { if (!x && m.name === 'edge-soft') x = m; }); return x; })();
+  Z.edgeInfo = () => {
+    if (!e) return null; const mt = e.material, half = W.ground?.field?.half ?? null, img = mt.alphaMap?.image; let D = null, N = img?.width ?? 0; try { D = img?.getContext?.('2d')?.getImageData(0, 0, N, N).data ?? null; } catch {}
+    const s = e.scale.x; const prof = []; if (D && half) for (const q of [0, 0.5, 0.8, 0.83, 0.86, 0.89, 0.92, 0.95, 0.97, 1.0, 1.1]) { const x = e.position.x + q * half; const i = Math.min(N - 1, Math.max(0, Math.floor(((x - e.position.x) / s + 0.5) * N))), j = Math.floor(N / 2); prof.push([q, D[(j * N + i) * 4]]); }
+    let ring = null; try { ring = !!W.ambience?.modules?.get?.('horizon')?.stats?.().shown; } catch {}
+    return { vis: Z.effVis(e), opacity: mt.opacity, y: +e.position.y.toFixed(3), alphaTest: +mt.alphaTest.toFixed(5), po: mt.polygonOffset ? [mt.polygonOffsetFactor, mt.polygonOffsetUnits] : 0, dw: mt.depthWrite, ro: e.renderOrder, scale: +s.toFixed(1), half, ambience: !!W.ambience, ring, alphaProfile: prof };
+  };
+  const keep = e ? { y: e.position.y, at: e.material.alphaTest, po: e.material.polygonOffset, f: e.material.polygonOffsetFactor, u: e.material.polygonOffsetUnits } : null;
+  Z.edgeLegacy = (on) => { if (!e) return 'none'; const mt = e.material; if (on) { e.position.y = 0.15; mt.alphaTest = 0; mt.polygonOffset = true; mt.polygonOffsetFactor = -4; mt.polygonOffsetUnits = -4; } else { e.position.y = keep.y; mt.alphaTest = keep.at; mt.polygonOffset = keep.po; mt.polygonOffsetFactor = keep.f; mt.polygonOffsetUnits = keep.u; } mt.needsUpdate = true; return on ? 'legacy' : 'current'; };
+  Z.edgePoses = () => { if (!e) return []; const h = W.ground?.field?.half; if (!h) return []; const c = [e.position.x, 0, e.position.z]; const at = (x, y, z) => [c[0] + x, y, c[2] + z];
+    return [
+      { tag: 'side', P: at(0.6 * h, Math.max(2, 0.06 * h), 0), T: at(1.0 * h, 0, 0), U: [0, 0, 1] },
+      { tag: 'corner', P: at(0.55 * h, Math.max(3, 0.1 * h), 0.55 * h), T: at(0.95 * h, 0, 0.95 * h), U: [0.7071, 0, -0.7071] },
+      { tag: 'high', P: at(0.15 * h, 0.45 * h, 0), T: at(0.9 * h, 0, 0), U: [0, 0, 1] },
+      { tag: 'low', P: at(0.75 * h, 1.6, 0.1 * h), T: at(1.0 * h, 0.4, 0.1 * h), U: [0, 0, 1] },
+    ]; };
+  return !!e;
+}
+
+async function edgeFlow() {
+  const WIDE = /\bwide\b/.test(MODE); let picks = null;
+  for (const f of WIDE ? [KEEPK.replace(/\.json$/, '-wide.json'), KEEPK] : [KEEPK]) { try { picks = JSON.parse(fs.readFileSync(f, 'utf8')); if (picks?.length) break; } catch {} }
+  if (!picks?.length) throw new Error('no kept kind worlds (run a kinds mode first)');
+  const E = (result.edge = {});
+  for (const [i, pk] of picks.entries()) {
+    const label = `W${i + 1}`;
+    await page.goto(`${worldUrl(pk.id)}${worldUrl(pk.id).includes('?') ? '&' : '?'}amb=off`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
+    const F = await editorFrame(120000); if (!F) { log('edge', label, 'no editor'); continue; }
+    await F.evaluate(async () => { try { await window.__workshop.kitsSettled?.(45000); } catch {} }).catch(() => {});
+    await sleep(8000); await dismiss(page);
+    await F.evaluate(install); const has = await F.evaluate(installEdge);
+    if (!has) { log('edge', label, 'no soft edge in this world (not a blank-template world)'); E[label] = { soft: false }; continue; }
+    const R = (E[label] = { soft: true }); R.info = await F.evaluate(() => window.__zf.edgeInfo()); log('edge', label, 'amb=off', VAR, JSON.stringify(R.info));
+    const clip = await canvasClip(F); const poses = await F.evaluate(() => window.__zf.edgePoses()); R.shots = {};
+    for (const s of poses) {
+      const shot = async () => { for (let k = 0; k < 2; k++) { await F.evaluate(({ P, T }) => window.__zf.setCam(P, T), { P: s.P, T: s.T }); await sleep(k ? 600 : 1200); } return page.screenshot({ clip, type: 'png', timeout: 30000 }).catch(() => null); };
+      const cur = await shot(); if (!cur) continue;
+      fs.writeFileSync(path.join(CLOSE, `E-${label}-${s.tag}-${VAR}.png`), cur); fs.writeFileSync(path.join(OUT, `edge-${label}-${s.tag}.png`), cur);
+      const cmp = {}; for (const v of VARS) { if (v === VAR) continue; const f2 = path.join(CLOSE, `E-${label}-${s.tag}-${v}.png`); if (fs.existsSync(f2)) cmp[v] = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: cur.toString('base64'), b: fs.readFileSync(f2).toString('base64') }).catch((e) => scrub(e?.message)); }
+      await F.evaluate(() => window.__zf.edgeLegacy(true)); const old = await shot(); await F.evaluate(() => window.__zf.edgeLegacy(false));
+      if (old) { fs.writeFileSync(path.join(OUT, `edge-${label}-${s.tag}-legacy.png`), old); cmp.legacySamePage = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: cur.toString('base64'), b: old.toString('base64') }).catch((e) => scrub(e?.message)); }
+      const again = await shot(); if (again) cmp.repeat = await dec.evaluate(({ a, b }) => window.__dz.diff(a, b), { a: cur.toString('base64'), b: again.toString('base64') }).catch((e) => scrub(e?.message));
+      R.shots[s.tag] = cmp; log('edge', label, s.tag, 'mean luma diff (vs other variants / legacy setting same page / same pose again)', JSON.stringify(cmp));
+    }
+    R.sweeps = {};
+    for (const s of poses.filter((p) => p.tag === 'side' || p.tag === 'low')) {
+      const cur = await measure(F, s, clip, { step: 0.02 });
+      await F.evaluate(() => window.__zf.edgeLegacy(true)); const old = await measure(F, s, clip, { step: 0.02 }); await F.evaluate(() => window.__zf.edgeLegacy(false));
+      R.sweeps[s.tag] = { current: { rate: cur.moving.rate, px3: cur.moving.px3, still: cur.still.rate, drift: cur.drift }, legacy: { rate: old.moving.rate, px3: old.moving.px3, still: old.still.rate, drift: old.drift }, via: await F.evaluate(() => window.__zf.via) };
+      log('edge', label, s.tag, 'sweep current vs legacy setting', JSON.stringify(R.sweeps[s.tag]));
+      if (cur.moving.rate > 30) { const surf = await surfaces(F, s, cur.moving.top.slice(0, 80)); R.sweeps[s.tag].under = surf.under.slice(0, 5).map((u) => ({ k: u.k.replace(/\|[^|]*\|/, '|'), n: u.n })); log('edge', label, s.tag, 'surfaces', JSON.stringify(R.sweeps[s.tag].under)); }
+    }
+    break;
+  }
+}
+
 try {
   await dec.goto('about:blank'); await dec.evaluate(decInstall); await dec.evaluate(decDiff);
   if (process.env.CM_SHARE) { await page.goto(`https://${CM}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); await sleep(3000); }
   await page.goto(`https://${CM}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {});
   await sleep(4000);
-  result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS);
+  result.variant = VAR; result.zfixOffParam = ZOFF; log('variant', VAR, 'zfix=off in url', ZOFF, 'classroom', CLASS, 'kinds', KINDS, 'edgeview', EDGEV);
   if (CLASS) { try { await classroomFlow(); } catch (e) { result.classError = scrub(e?.message || e); log('CLASSROOM ERROR', result.classError); } }
   if (KINDS) { try { await kindsFlow(); } catch (e) { result.kindsError = scrub(e?.message || e); log('KINDS ERROR', result.kindsError); } }
+  if (EDGEV) { try { await edgeFlow(); } catch (e) { result.edgeError = scrub(e?.message || e); log('EDGE ERROR', result.edgeError); } }
 } catch (e) { result.error = scrub(e?.message || e); log('ERROR', result.error); }
 finally { result.pageErrors = pageErr; save(); await ctx.close(); }
