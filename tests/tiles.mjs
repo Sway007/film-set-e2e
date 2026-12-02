@@ -39,6 +39,7 @@ async function pass(name, block) {
       const rd = window.GPUAdapter?.prototype?.requestDevice;
       if (rd) window.GPUAdapter.prototype.requestDevice = async function (...a) { const d = await rd.apply(this, a); d.lost?.then((info) => { send('gpuLost'); try { (top ? window : window.top).postMessage({ __lost: { at: Math.round(performance.now()), where: where(), reason: String(info?.reason ?? ''), msg: String(info?.message ?? '').slice(0, 120) } }, '*'); } catch {} }); return d; };
     });
+    await ctx.addInitScript(() => { try { localStorage.setItem('tap_canvas_perf', '1'); } catch {} }); // the FE perf hook survives the mode switch's navigation
     let blocked = 0;
     if (block) await ctx.route('**/*', (r) => { let h = ''; try { h = new URL(r.request().url()).host; } catch {} if (CM_HOST.test(h)) { blocked++; return r.abort(); } return r.continue(); });
 
@@ -110,7 +111,7 @@ async function pass(name, block) {
     // Chrome's tile budget running out and the canvas going gray / blank in bands.
     // The canvas mode is an account setting: the button reads "Agent Canvas" when the classic (React Flow, no WebGPU) canvas is
     // on. Ethan's canvas runs the Agent canvas (the button reads 经典画布 / Classic Canvas): switch to it first.
-    for (const label of [/^Agent Canvas$/, /^Agent 画布$/]) { const b = page.getByRole('button', { name: label }); if (await b.count().catch(() => 0)) { log(name, 'switching to the Agent canvas'); out.switchedMode = true; await b.first().click().catch(() => {}); await sleep(12000); await dismiss(page); break; } }
+    for (const label of [/^Agent Canvas$/, /^Agent 画布$/]) { const b = page.getByRole('button', { name: label }); if (await b.count().catch(() => 0)) { log(name, 'switching to the Agent canvas'); out.switchedMode = true; await b.first().click().catch(() => {}); await sleep(8000); await page.goto(url(), { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(25000); await dismiss(page); break; } }
     const P = (fn, arg) => page.evaluate(({ fn, arg }) => { const p = window.__TAP_CANVAS_PERF__; if (!p) return null; return p[fn](arg); }, { fn, arg }).catch(() => null);
     for (let i = 0; i < 30 && !(await P('gpuReady')); i++) await sleep(1000);
     out.gpuReady = !!(await P('gpuReady')); out.perfHook = !!(await page.evaluate(() => !!window.__TAP_CANVAS_PERF__).catch(() => false));
