@@ -1,7 +1,7 @@
 // CineMap PR #2312（CM-1318）在这台 Mac 的真显卡上实测：编译门 ?asynccompile=on / off 交替进同一个世界，
 // 每轮进世界后一次放 8 件不同的构件，看那几秒里最慢一帧、超过 250 ms 的帧数、新编的程序数；再看编译门装没装、藏了几件、超时几件。
 // 另看 ?vattn（听写时找物体）和 fmax_hook（最慢的每帧回调）在真编辑器里有没有出数。
-// 环境变量：CM_HOST（默认 pr-2312.cinemap.space）、CM_SHARE（Vercel 分享 token）、CM_USER / CM_PASS（Preview 测试账号，放 repo secrets）、
+// 环境变量：CM_HOST（默认 pr-2312.cinemap.space）、CM_SHARE（Vercel 分享 token）、CM_USER / CM_PASS（workflow 从 repo secrets TAPNOW_USER / TAPNOW_PASS 传进来）、
 //          CM_PROJECT（可选：直接用这个世界，不新建）、ROUNDS（默认 3：off,on 各 3 次交替）
 import { launch, sleep, log, result, save, shot } from './lib.mjs';
 
