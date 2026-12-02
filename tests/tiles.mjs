@@ -178,7 +178,7 @@ async function pass(name, block) {
         const img = new Image(); img.src = `data:image/jpeg;base64,${data}`; await img.decode();
         const s = img.naturalWidth / vw; const c = document.getElementById('c'); c.width = img.naturalWidth; c.height = img.naturalHeight;
         const x2 = c.getContext('2d', { willReadFrequently: true }); x2.drawImage(img, 0, 0);
-        const cs = Math.round(cell * s), x0 = Math.round(p.x * s), y0 = Math.round(p.y * s), cols = Math.floor(p.w * s / cs), rows = Math.floor(p.h * s / cs);
+        const cs = Math.round(cell * s), x0 = Math.round(p.x * s), y0 = Math.round(p.y * s), cols = Math.floor(Math.min(p.w * s, img.naturalWidth - x0) / cs), rows = Math.floor(Math.min(p.h * s, img.naturalHeight - y0) / cs);
         const d = x2.getImageData(x0, y0, cols * cs, rows * cs).data, W = cols * cs; const out = new Array(cols * rows);
         for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) { let n = 0, sum = 0, sq = 0; for (let y = 0; y < cs; y += 3) for (let x = 0; x < cs; x += 3) { const i = ((r * cs + y) * W + q * cs + x) * 4; const v = (d[i] + d[i + 1] + d[i + 2]) / 3; n++; sum += v; sq += v * v; } const m = sum / n; out[r * cols + q] = Math.sqrt(Math.max(0, sq / n - m * m)); }
         return { cols, rows, v: out };
@@ -189,7 +189,7 @@ async function pass(name, block) {
     // a blink: a cell with content (std > 6) before and after, plain (std < 1.5) in between — within 3 frames
     const blinks = []; const blinkFrames = new Set();
     for (let i = 1; i < grids.length - 1; i++) {
-      const g = grids[i];
+      const g = grids[i]; if (grids[i - 1].v.length !== g.v.length) continue;
       for (let c = 0; c < g.v.length; c++) {
         if (g.v[c] >= 1.5) continue;
         const before = grids[i - 1].v[c];

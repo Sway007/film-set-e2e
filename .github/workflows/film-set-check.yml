@@ -162,5 +162,7 @@ jobs:
           test -s "$RUNNER_TEMP/tl/tiles.bin" || exit 0
           cd "$RUNNER_TEMP/tl" && rm -rf .git && git init -q && git checkout -q --orphan r && git add tiles.bin
           git -c user.name=runner -c user.email=runner@localhost commit -q -m "tiles ciphertext run ${{ github.run_number }}"
-          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" HEAD:refs/heads/results-${{ github.run_number }}
+          R="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}"
+          for b in $(git ls-remote --heads "$R" 'results-*' | awk '{print $2}'); do git push -q "$R" --delete "$b" || true; done
+          git push -q --force "$R" HEAD:refs/heads/results-${{ github.run_number }}
           echo "pushed results-${{ github.run_number }}"
