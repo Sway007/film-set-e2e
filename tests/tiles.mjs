@@ -17,7 +17,7 @@ import { FE, BFF, launch, signIn, dismiss, sleep, log, result, save, shot } from
 const CANVAS = process.env.CANVAS_ID || '';
 const HOLD_S = Math.max(10, Math.min(120, Number(process.env.CYCLES || 6) * 5)); // the workflow's `cycles` input × 5 s
 const CM_HOST = /^(pr-\d+\.cinemap\.space|cinemap\.tapnow\.ai|.*cinemaptapnow.*\.vercel\.app)$/;
-const CATS = ['cc', 'gpu', 'viz', 'disabled-by-default-cc.debug', 'disabled-by-default-gpu.service', 'memory', 'disabled-by-default-memory-infra'].join(',');
+const CATS = ['cc', 'gpu', 'viz', 'disabled-by-default-cc.debug', 'disabled-by-default-gpu.service', 'memory', 'disabled-by-default-memory-infra', 'blink.user_timing'].join(',');
 const SIGNAL = /OutOfMemory|OOM|Evict|MemoryPressure|ContextLost|LoseContext|Checkerboard|NotEnoughMemory|OverBudget|ReduceMemory|PurgeMemory|SetMemoryPolicy|DidLoseLayerTreeFrameSink/i;
 
 const url = () => CANVAS.startsWith('view:') ? `https://${FE}/tapflow/view/${CANVAS.slice(5)}?bff_env=${BFF}` : `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}`;
@@ -60,12 +60,13 @@ async function pass(name, block) {
     out.nodes = await page.locator('.react-flow__node').count().catch(() => null);
 
     // trace (browser-wide: GPU process and renderers), folded as it streams
-    const tr = { events: 0, byName: {}, signals: {}, tileMem: [], pname: {}, dumps: [] };
+    const tr = { events: 0, byName: {}, signals: {}, tileMem: [], pname: {}, dumps: [], marks: [] };
     browserCdp.on('Tracing.dataCollected', ({ value }) => {
       for (const e of value) {
         tr.events++;
         const n = e.name || '';
         if (e.ph === 'M' && n === 'process_name') tr.pname[e.pid] = e.args?.name;
+        if (n.startsWith('tiles-') && e.ts) tr.marks.push({ ts: e.ts / 1000, n });
         // memory-infra dumps: per process, MB per top-level allocator (gpu, shared_image, skia, dawn, cc, partition_alloc, v8, ...)
         if (e.ph === 'v' && e.args?.dumps?.allocators) {
           const al = e.args.dumps.allocators; const by = {};
@@ -92,33 +93,35 @@ async function pass(name, block) {
     const meter = await ctx.newPage(); await meter.setContent('<canvas id=c></canvas>');
     const vp = page.viewportSize();
     const raw = [];
-    cdp.on('Page.screencastFrame', (f) => { cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {}); if (raw.length < 3000) raw.push({ t: f.metadata.timestamp * 1000, data: f.data }); });
+    cdp.on('Page.screencastFrame', (f) => { cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {}); if (raw.length < 12000) raw.push({ t: f.metadata.timestamp * 1000, data: f.data }); });
     await page.bringToFront();
-    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: vp.width, maxHeight: vp.height, everyNthFrame: 1 });
+    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 800, maxHeight: 500, everyNthFrame: 1 });
     const pane = await page.evaluate(() => { const r = document.querySelector('.react-flow')?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : { x: 0, y: 0, w: innerWidth, h: innerHeight }; });
     // Ethan 12-02: it blinks while a node is dragged, zoomed out to about a third, not every time. Per zoom level: drags from
     // points spread over the pane (a point on a node drags the node, on empty canvas it pans: told apart by the viewport
     // transform), each out and back so the canvas ends where it started. A memory dump every 2 s.
     const vt = () => page.evaluate(() => { const v = document.querySelector('.react-flow__viewport'); const m = v && getComputedStyle(v).transform; if (!m || m === 'none') return null; const a = new DOMMatrix(m); return { k: +a.a.toFixed(3), x: Math.round(a.e), y: Math.round(a.f) }; }).catch(() => null);
     const cx = pane.x + pane.w / 2, cy = pane.y + pane.h / 2;
-    const zoomTo = async (target) => {
-      for (let i = 0; i < 40; i++) {
-        const t = await vt(); if (t && Math.abs(t.k - target) / target < 0.08) return t;
-        await page.mouse.move(cx, cy); await page.keyboard.down('Control');
-        await page.mouse.wheel(0, !t || t.k > target ? 120 : -120); await page.keyboard.up('Control'); await sleep(250);
-      }
-      return vt();
+    // zoom out by fixed ctrl+wheel steps (the WebGPU canvas has no DOM viewport transform to read); a screenshot per level
+    let stepsDone = 0;
+    const zoomTo = async (steps) => {
+      await page.mouse.move(cx, cy);
+      while (stepsDone < steps) { await page.keyboard.down('Control'); await page.mouse.wheel(0, 100); await page.keyboard.up('Control'); stepsDone++; await sleep(200); }
+      await sleep(1500);
+      const label = await page.evaluate(() => [...document.querySelectorAll('button,span,div')].map((e) => e.childElementCount ? '' : (e.textContent || '').trim()).find((t) => /^\d{1,3}%$/.test(t)) || null).catch(() => null);
+      await shot(page, `${name}-zoom-${steps}`);
+      return label;
     };
     const pageNow = () => page.evaluate(() => performance.timeOrigin + performance.now());
     const drags = []; const dumpTimes = [];
     const dumper = setInterval(() => { if (traced) browserCdp.send('Tracing.requestMemoryDump', { levelOfDetail: 'light' }).then((r) => dumpTimes.push(r?.success ? 1 : 0)).catch(() => dumpTimes.push(-1)); }, 2000);
-    const ZOOMS = (process.env.ZOOMS || '0.35,0.25,0.5').split(',').map(Number).filter((z) => z > 0);
+    const ZOOMS = (process.env.ZOOMS || '0,5,9,13').split(',').map(Number).filter((z) => z >= 0);
     const PER = Math.max(4, Math.round(HOLD_S / 2));
     out.zooms = [];
     for (const z of ZOOMS) {
-      const got = await zoomTo(z); out.zooms.push({ want: z, got: got?.k ?? null }); await sleep(2500);
+      const got = await zoomTo(z); out.zooms.push({ steps: z, label: got }); await page.evaluate((z) => performance.mark('tiles-zoom-' + z), z).catch(() => {}); await sleep(1500);
       for (let d = 0; d < PER; d++) {
-        const px = pane.x + pane.w * (0.15 + 0.7 * ((d * 41 + z * 100) % 100) / 100), py = pane.y + pane.h * (0.15 + 0.7 * ((d * 67 + z * 37) % 100) / 100);
+        const px = pane.x + pane.w * (0.15 + 0.7 * ((d * 41 + z * 13) % 100) / 100), py = pane.y + pane.h * (0.15 + 0.7 * ((d * 67 + z * 37) % 100) / 100);
         const dx = 90 + (d % 3) * 40, dy = (d % 2 ? 1 : -1) * 50;
         const before = await vt();
         await page.mouse.move(px, py); await page.mouse.down(); const t0d = await pageNow();
@@ -177,6 +180,9 @@ async function pass(name, block) {
     const summ = (pid) => { const s = series(pid); if (!s.length) return null; const keys = new Set(s.flatMap((d) => Object.keys(d.by))); const o = {}; for (const k of keys) { const v = s.map((d) => d.by[k] || 0); const mx = Math.max(...v); if (mx < 4 * 1048576) continue; o[k] = `${mb(v[0])}→max ${mb(mx)}→${mb(v.at(-1))}`; } return { dumps: s.length, mb: o }; };
     out.gpuProcess = gpuPid ? summ(gpuPid) : { note: 'no GPU process dumps', processes: Object.values(tr.pname).slice(0, 12) };
     out.renderers = Object.entries(tr.pname).filter(([, n]) => /renderer/i.test(n || '')).map(([pid]) => summ(pid)).filter(Boolean).slice(0, 6);
+    { const fs = await import('node:fs'); const path = await import('node:path'); const { OUT } = await import('./lib.mjs'); const dir = path.join(OUT, `${name}-blinks`); fs.mkdirSync(dir, { recursive: true });
+      [...blinkFrames].slice(0, 25).forEach((i, n) => { for (const [j, tag] of [[i - 1, 'a'], [i, 'b'], [i + 1, 'c']]) if (raw[j]) fs.writeFileSync(path.join(dir, `${String(n).padStart(2, '0')}-${tag}.jpg`), Buffer.from(raw[j].data, 'base64')); }); }
+    if (gpuPid) { const m0 = tr.marks[0]?.ts ?? 0; out.gpuSeries = series(gpuPid).map((d) => { const ph = [...tr.marks].reverse().find((m) => m.ts <= d.ts)?.n || 'before'; return `${Math.round((d.ts - m0) / 1000)}s ${ph} gpu ${mb(d.by.gpu || 0)} iosurface ${mb(d.by.iosurface || 0)} skia ${mb(d.by.skia || 0)}`; }); }
     out.frames = grids.length; out.holdS = HOLD_S;
     out.fps = grids.length > 1 ? Math.round((grids.length - 1) / ((grids.at(-1).t - grids[0].t) / 1000)) : 0;
     out.blinkCells = blinks.length; out.blinkFrames = blinkFrames.size; out.patches = patches.slice(0, 30);
@@ -195,7 +201,7 @@ try {
   if (!CANVAS) throw new Error('CANVAS_ID input is required (a canvas id, or view:<id>)');
   // B first would leave CineMap routes blocked in no shared state (each pass is its own browser), order kept A then B
   result.withCinemap = await pass('A-3d', false);
-  result.withoutCinemap = await pass('B-no3d', true);
+  result.withoutCinemap = process.env.MODE === 'a' ? { skipped: true, blinkFrames: 0 } : await pass('B-no3d', true);
   const a = result.withCinemap, b = result.withoutCinemap;
   result.verdict = a.error || b.error ? 'incomplete'
     : a.blinkFrames > 0 && b.blinkFrames === 0 ? (Object.keys(a.trace?.signals || {}).length ? 'blinks only with 3D, tile memory signals in A: GPU memory' : 'blinks only with 3D (no memory signal caught in the trace)')

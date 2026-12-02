@@ -135,3 +135,21 @@ jobs:
           path: ${{ runner.temp }}/hl/highlights.bin
           retention-days: 1
           if-no-files-found: ignore
+      # tiles only: the run's screenshots, blink frames and screen recordings leave this Mac encrypted the same way, kept one day
+      - name: Encrypt tiles results
+        if: ${{ always() && inputs.test == 'tiles' && inputs.video_key != '' }}
+        env:
+          KEY: ${{ inputs.video_key }}
+          RUN_TAG: run-${{ github.run_number }}-${{ inputs.test }}-${{ inputs.browser }}
+        run: |
+          d="$HOME/.film-set-e2e/results/$RUN_TAG"
+          test -d "$d" || { echo "no results"; exit 0; }
+          mkdir -p "$RUNNER_TEMP/tl" && tar -C "$d" -czf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -out "$RUNNER_TEMP/tl/tiles.bin" -pass env:KEY
+          ls -l "$RUNNER_TEMP/tl"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.test == 'tiles' && inputs.video_key != '' }}
+        with:
+          name: tiles-encrypted
+          path: ${{ runner.temp }}/tl/tiles.bin
+          retention-days: 1
+          if-no-files-found: ignore
