@@ -12,7 +12,10 @@ const poll = async (fn, timeout = 60000, every = 500) => { const t0 = Date.now()
 const editorFrame = (page, timeout) => poll(async () => { for (const f of page.frames()) if (await f.evaluate(() => !!window.__workshop?.ready?.settled).catch(() => false)) return f; return null; }, timeout);
 const med = (a) => { const s = a.filter((x) => Number.isFinite(x)).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
 
-const { ctx, page } = await launch();
+// NO_SHADER_CACHE=1（默认开）：关掉 Chrome 的着色器磁盘缓存。runner 每次用同一个配置目录，编过的程序直接从缓存读，关着编译门也不卡，量不出差别（run 46883014800：两组最慢一帧都是 2 ms）
+const noCache = process.env.NO_SHADER_CACHE !== '0';
+const { ctx, page } = await launch(undefined, { args: noCache ? ['--disable-gpu-shader-disk-cache'] : [] });
+result.shaderDiskCache = noCache ? 'off' : 'on';
 try {
   // 1. Vercel 分享链接换放行 cookie，再登录 Preview 测试账号
   if (process.env.CM_SHARE) { await page.goto(`${BASE}/?_vercel_share=${process.env.CM_SHARE}`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(3000); }
