@@ -108,6 +108,9 @@ async function pass(name, block) {
     // drags of real nodes, one of them held still mid-drag for a layer-tree sample. A "huge" layer draws content and covers
     // more than 10 viewports: the FE's own notes (brain/knowledge/architecture/large-canvas-camera-cost.md) tie those to
     // Chrome's tile budget running out and the canvas going gray / blank in bands.
+    // The canvas mode is an account setting: the button reads "Agent Canvas" when the classic (React Flow, no WebGPU) canvas is
+    // on. Ethan's canvas runs the Agent canvas (the button reads 经典画布 / Classic Canvas): switch to it first.
+    for (const label of [/^Agent Canvas$/, /^Agent 画布$/]) { const b = page.getByRole('button', { name: label }); if (await b.count().catch(() => 0)) { log(name, 'switching to the Agent canvas'); out.switchedMode = true; await b.first().click().catch(() => {}); await sleep(12000); await dismiss(page); break; } }
     const P = (fn, arg) => page.evaluate(({ fn, arg }) => { const p = window.__TAP_CANVAS_PERF__; if (!p) return null; return p[fn](arg); }, { fn, arg }).catch(() => null);
     for (let i = 0; i < 30 && !(await P('gpuReady')); i++) await sleep(1000);
     out.gpuReady = !!(await P('gpuReady')); out.perfHook = !!(await page.evaluate(() => !!window.__TAP_CANVAS_PERF__).catch(() => false));
@@ -159,7 +162,7 @@ async function pass(name, block) {
       for (let d = 0; d < PER; d++) {
         const qx = pr.left + pr.width * (0.15 + 0.7 * ((d * 41 + Math.round(z * 100) * 13) % 100) / 100), qy = pr.top + pr.height * (0.15 + 0.7 * ((d * 67 + Math.round(z * 100) * 37) % 100) / 100);
         const node = await page.evaluate(({ x, y }) => window.__TAP_CANVAS_PERF__?.nodeCenterNear(x, y) ?? null, { x: qx, y: qy }).catch(() => null);
-        if (!node) continue;
+        if (!node || node.y < pr.top + 90 || node.y > pr.top + pr.height - 140 || node.x < pr.left + 40 || node.x > pr.left + pr.width - 60) continue; // clear of the top bar, the input bar and the edges
         const c0 = await P('counts');
         const p0 = await page.evaluate((id) => window.__TAP_CANVAS_PERF__?.nodePosition(id) ?? null, node.id).catch(() => null);
         const dx = 90 + (d % 3) * 40, dy = (d % 2 ? 1 : -1) * 50;
