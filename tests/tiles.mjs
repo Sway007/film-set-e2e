@@ -122,7 +122,16 @@ async function pass(name, block) {
         const top = [];
         for (const l of huge.slice(0, 4)) {
           let who = l.backendNodeId ? '' : 'no-dom';
-          if (l.backendNodeId) { try { const d = await cdp.send('DOM.describeNode', { backendNodeId: l.backendNodeId }); const n = d.node; const at = n.attributes || []; const ci = at.indexOf('class'); const ti = at.indexOf('data-testid'); who = `${(n.localName || n.nodeName || '').toLowerCase()}${ti >= 0 ? `[${at[ti + 1]}]` : ''}${ci >= 0 ? '.' + String(at[ci + 1]).split(/\s+/).slice(0, 3).join('.') : ''}`.slice(0, 90); } catch { who = 'dom?'; } }
+          if (l.backendNodeId) { try {
+            const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: l.backendNodeId });
+            const r = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: `function () {
+              const d = (e) => e ? (e.localName + (e.id ? '#' + e.id : '') + (e.getAttribute && e.getAttribute('data-testid') ? '[' + e.getAttribute('data-testid') + ']' : '') + (e.getAttribute && e.getAttribute('class') ? '.' + String(e.getAttribute('class')).trim().split(/\\s+/).slice(0, 3).join('.') : '')) : '';
+              const chain = []; let e = this; for (let i = 0; e && i < 6; i++, e = e.parentElement) chain.push(d(e));
+              const b = this.getBBox ? (() => { try { const x = this.getBBox(); return Math.round(x.width) + 'x' + Math.round(x.height); } catch { return ''; } })() : '';
+              return (this.getAttribute && this.getAttribute('mask') ? 'mask=' + this.getAttribute('mask').slice(0, 40) + ' ' : '') + 'kids=' + this.childElementCount + ' bbox=' + b + ' < ' + chain.join(' < ');
+            }` });
+            who = String(r.result?.value || '').slice(0, 400);
+          } catch (e) { who = 'dom? ' + String(e?.message || e).slice(0, 60); } }
           top.push(`${Math.round(l.width * l.height / vpArea)}vp ${Math.round(l.width)}x${Math.round(l.height)} ${who}`);
         }
         return { tag, layers: layers.length, drawing: drawing.length, huge: huge.length, hugeVp: Math.round(huge.reduce((t, l) => t + l.width * l.height, 0) / vpArea), drawingVp: Math.round(drawing.reduce((t, l) => t + l.width * l.height, 0) / vpArea), top };
@@ -151,6 +160,7 @@ async function pass(name, block) {
         const qx = pr.left + pr.width * (0.15 + 0.7 * ((d * 41 + Math.round(z * 100) * 13) % 100) / 100), qy = pr.top + pr.height * (0.15 + 0.7 * ((d * 67 + Math.round(z * 100) * 37) % 100) / 100);
         const node = await page.evaluate(({ x, y }) => window.__TAP_CANVAS_PERF__?.nodeCenterNear(x, y) ?? null, { x: qx, y: qy }).catch(() => null);
         if (!node) continue;
+        const c0 = await P('counts');
         const p0 = await page.evaluate((id) => window.__TAP_CANVAS_PERF__?.nodePosition(id) ?? null, node.id).catch(() => null);
         const dx = 90 + (d % 3) * 40, dy = (d % 2 ? 1 : -1) * 50;
         await page.mouse.move(node.x, node.y); await page.mouse.down(); const t0d = await pageNow();
@@ -159,6 +169,8 @@ async function pass(name, block) {
         const p1 = await page.evaluate((id) => window.__TAP_CANVAS_PERF__?.nodePosition(id) ?? null, node.id).catch(() => null);
         await page.mouse.move(node.x, node.y, { steps: 18 }); await page.mouse.up(); const t1d = await pageNow();
         const moved = !!(p0 && p1 && (Math.abs(p0.x - p1.x) > 1 || Math.abs(p0.y - p1.y) > 1));
+        await sleep(300); const c1 = await P('counts');
+        if (c0 && c1 && (c1.nodes > c0.nodes || c1.edges > c0.edges)) { out.created = out.created || []; out.created.push({ z, d, nodes: c1.nodes - c0.nodes, edges: c1.edges - c0.edges, id: node.id.slice(0, 6) }); await page.keyboard.press('Meta+z').catch(() => {}); await sleep(800); }
         drags.push({ z, t0: t0d, t1: t1d, kind: moved ? 'node' : 'other' });
         await sleep(600);
       }
