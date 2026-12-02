@@ -125,9 +125,9 @@ jobs:
           CM_HOST: ${{ inputs.cm_host || 'pr-2312.cinemap.space' }}
           CM_PROJECT: ${{ inputs.cm_project }}
           ROUNDS: ${{ inputs.rounds }}
-          # cm-gate：登录 CineMap Preview 用同一组账号（repo secrets TAPNOW_USER / TAPNOW_PASS）
-          CM_USER: ${{ secrets.TAPNOW_USER }}
-          CM_PASS: ${{ secrets.TAPNOW_PASS }}
+          # cm-gate：CineMap Preview 的测试账号（只在 Preview 库里有；TapNow 账号在 Preview 库里登不上，run 46804278362 回 400）
+          CM_USER: ${{ secrets.CINEMAP_PREVIEW_USER }}
+          CM_PASS: ${{ secrets.CINEMAP_PREVIEW_PASS }}
           T_USER: ${{ secrets.TAPNOW_USER }}
           T_PASS: ${{ secrets.TAPNOW_PASS }}
           # Screenshots and the screen recording stay on this Mac, in ~/.film-set-e2e/results/run-<n>-<test>-<browser>
