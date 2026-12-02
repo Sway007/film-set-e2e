@@ -44,7 +44,7 @@ try {
   // 3. off / on 交替，每次新开页面（程序缓存跟着页面走，各轮公平）
   const rows = [];
   for (let i = 0; i < ROUNDS * 2; i++) {
-    const arm = i % 2 === 0 ? 'off' : 'on';
+    const arm = (i % 2 === 0) !== (process.env.ON_FIRST === '1') ? 'off' : 'on'; // ON_FIRST=1：每对先开后关，排除顺序的影响
     const errs = []; const onErr = (m) => { if (m.type() === 'error') errs.push(m.text().slice(0, 160)); };
     page.on('console', onErr);
     const t0 = Date.now();

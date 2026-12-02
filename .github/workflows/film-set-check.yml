@@ -125,6 +125,7 @@ jobs:
           CM_HOST: ${{ inputs.cm_host || 'pr-2312.cinemap.space' }}
           CM_PROJECT: ${{ inputs.cm_project }}
           ROUNDS: ${{ inputs.rounds }}
+          ON_FIRST: ${{ inputs.mode == 'on-first' && '1' || '' }}
           # cm-gate：CineMap Preview 的测试账号（只在 Preview 库里有；TapNow 账号在 Preview 库里登不上，run 46804278362 回 400）
           CM_USER: ${{ secrets.CINEMAP_PREVIEW_USER }}
           CM_PASS: ${{ secrets.CINEMAP_PREVIEW_PASS }}
