@@ -20,7 +20,7 @@ const CM_HOST = /^(pr-\d+\.cinemap\.space|cinemap\.tapnow\.ai|.*cinemaptapnow.*\
 const CATS = ['cc', 'gpu', 'viz', 'disabled-by-default-cc.debug', 'disabled-by-default-gpu.service', 'memory', 'disabled-by-default-memory-infra', 'blink.user_timing'].join(',');
 const SIGNAL = /OutOfMemory|OOM|Evict|MemoryPressure|ContextLost|LoseContext|Checkerboard|NotEnoughMemory|OverBudget|ReduceMemory|PurgeMemory|SetMemoryPolicy|DidLoseLayerTreeFrameSink/i;
 
-const url = () => CANVAS.startsWith('view:') ? `https://${FE}/tapflow/view/${CANVAS.slice(5)}?bff_env=${BFF}` : `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}`;
+const url = () => CANVAS.startsWith('view:') ? `https://${FE}/tapflow/view/${CANVAS.slice(5)}?bff_env=${BFF}&perf=1` : `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}&perf=1`;
 
 /** One pass: open the canvas, hold still, measure. block = abort every CineMap request (no 3D). */
 async function pass(name, block) {
@@ -103,38 +103,67 @@ async function pass(name, block) {
     // transform), each out and back so the canvas ends where it started. A memory dump every 2 s.
     const vt = () => page.evaluate(() => { const v = document.querySelector('.react-flow__viewport'); const m = v && getComputedStyle(v).transform; if (!m || m === 'none') return null; const a = new DOMMatrix(m); return { k: +a.a.toFixed(3), x: Math.round(a.e), y: Math.round(a.f) }; }).catch(() => null);
     const cx = pane.x + pane.w / 2, cy = pane.y + pane.h / 2;
-    // zoom out by fixed ctrl+wheel steps (the WebGPU canvas has no DOM viewport transform to read); a screenshot per level
-    let stepsDone = 0;
-    const zoomTo = async (steps) => {
-      await page.mouse.move(cx, cy);
-      while (stepsDone < steps) { await page.keyboard.down('Control'); await page.mouse.wheel(0, 100); await page.keyboard.up('Control'); stepsDone++; await sleep(200); }
-      await sleep(1500);
-      const label = await page.evaluate(() => [...document.querySelectorAll('button,span,div')].map((e) => e.childElementCount ? '' : (e.textContent || '').trim()).find((t) => /^\d{1,3}%$/.test(t)) || null).catch(() => null);
-      await shot(page, `${name}-zoom-${steps}`);
-      return label;
+    // The FE's perf hook (?perf=1 → window.__TAP_CANVAS_PERF__, canvas-v2 core/perf/canvas-perf-probe.tsx): exact zoom,
+    // a real node under the mouse, its position to check the drag moved it. Per zoom level: an idle layer-tree sample, then
+    // drags of real nodes, one of them held still mid-drag for a layer-tree sample. A "huge" layer draws content and covers
+    // more than 10 viewports: the FE's own notes (brain/knowledge/architecture/large-canvas-camera-cost.md) tie those to
+    // Chrome's tile budget running out and the canvas going gray / blank in bands.
+    const P = (fn, arg) => page.evaluate(({ fn, arg }) => { const p = window.__TAP_CANVAS_PERF__; if (!p) return null; return p[fn](arg); }, { fn, arg }).catch(() => null);
+    for (let i = 0; i < 30 && !(await P('gpuReady')); i++) await sleep(1000);
+    out.gpuReady = !!(await P('gpuReady')); out.perfHook = !!(await page.evaluate(() => !!window.__TAP_CANVAS_PERF__).catch(() => false));
+    const vpArea = vp.width * vp.height;
+    const layerSample = async (tag) => {
+      try {
+        const got = new Promise((res) => { const h = (e) => { if (e.layers) { cdp.off('LayerTree.layerTreeDidChange', h); res(e.layers); } }; cdp.on('LayerTree.layerTreeDidChange', h); setTimeout(() => res(null), 3000); });
+        await cdp.send('LayerTree.enable'); const layers = await got; await cdp.send('LayerTree.disable').catch(() => {});
+        if (!layers) return { tag, error: 'no layer tree' };
+        const drawing = layers.filter((l) => l.drawsContent);
+        const huge = drawing.filter((l) => l.width * l.height > 10 * vpArea).sort((x, y) => y.width * y.height - x.width * x.height);
+        const top = [];
+        for (const l of huge.slice(0, 4)) {
+          let who = l.backendNodeId ? '' : 'no-dom';
+          if (l.backendNodeId) { try { const d = await cdp.send('DOM.describeNode', { backendNodeId: l.backendNodeId }); const n = d.node; const at = n.attributes || []; const ci = at.indexOf('class'); const ti = at.indexOf('data-testid'); who = `${(n.localName || n.nodeName || '').toLowerCase()}${ti >= 0 ? `[${at[ti + 1]}]` : ''}${ci >= 0 ? '.' + String(at[ci + 1]).split(/\s+/).slice(0, 3).join('.') : ''}`.slice(0, 90); } catch { who = 'dom?'; } }
+          top.push(`${Math.round(l.width * l.height / vpArea)}vp ${Math.round(l.width)}x${Math.round(l.height)} ${who}`);
+        }
+        return { tag, layers: layers.length, drawing: drawing.length, huge: huge.length, hugeVp: Math.round(huge.reduce((t, l) => t + l.width * l.height, 0) / vpArea), drawingVp: Math.round(drawing.reduce((t, l) => t + l.width * l.height, 0) / vpArea), top };
+      } catch (e) { return { tag, error: String(e?.message || e).slice(0, 100) }; }
     };
+    await cdp.send('DOM.enable').catch(() => {});
     const pageNow = () => page.evaluate(() => performance.timeOrigin + performance.now());
-    const drags = []; const dumpTimes = [];
-    const dumper = null;
-    const ZOOMS = (process.env.ZOOMS || '0,5,9,13').split(',').map(Number).filter((z) => z >= 0);
+    const drags = []; const dumpTimes = []; out.layers = [];
+    const ZOOMS = (process.env.ZOOMS || '0.3,0.2,0.45').split(',').map(Number).filter((z) => z > 0);
     const PER = Math.max(4, Math.round(HOLD_S / 2));
     out.zooms = [];
+    await P('fitView'); await sleep(1500);
+    const fit = await P('getViewport');
     for (const z of ZOOMS) {
-      const got = await zoomTo(z); out.zooms.push({ steps: z, label: got }); await page.evaluate((z) => performance.mark('tiles-zoom-' + z), z).catch(() => {}); await sleep(1500);
+      const pr = await P('paneRect') || { left: pane.x, top: pane.y, width: pane.w, height: pane.h };
+      // keep the view's centre while changing zoom
+      const v0 = await P('getViewport') || fit || { x: 0, y: 0, zoom: 1 };
+      const fcx = (pr.width / 2 - v0.x) / v0.zoom, fcy = (pr.height / 2 - v0.y) / v0.zoom;
+      await P('setViewport', { x: pr.width / 2 - fcx * z, y: pr.height / 2 - fcy * z, zoom: z }); await sleep(2500);
+      const v1 = await P('getViewport'); const c = await P('counts');
+      out.zooms.push({ want: z, got: v1 ? +v1.zoom.toFixed(3) : null, fitZoom: fit ? +fit.zoom.toFixed(3) : null, counts: c });
+      await page.evaluate((z) => performance.mark('tiles-zoom-' + z), z).catch(() => {});
+      await shot(page, `${name}-zoom-${z}`);
+      out.layers.push(await layerSample(`idle@${z}`));
       for (let d = 0; d < PER; d++) {
-        const px = pane.x + pane.w * (0.15 + 0.7 * ((d * 41 + z * 13) % 100) / 100), py = pane.y + pane.h * (0.15 + 0.7 * ((d * 67 + z * 37) % 100) / 100);
+        const qx = pr.left + pr.width * (0.15 + 0.7 * ((d * 41 + Math.round(z * 100) * 13) % 100) / 100), qy = pr.top + pr.height * (0.15 + 0.7 * ((d * 67 + Math.round(z * 100) * 37) % 100) / 100);
+        const node = await page.evaluate(({ x, y }) => window.__TAP_CANVAS_PERF__?.nodeCenterNear(x, y) ?? null, { x: qx, y: qy }).catch(() => null);
+        if (!node) continue;
+        const p0 = await page.evaluate((id) => window.__TAP_CANVAS_PERF__?.nodePosition(id) ?? null, node.id).catch(() => null);
         const dx = 90 + (d % 3) * 40, dy = (d % 2 ? 1 : -1) * 50;
-        const before = await vt();
-        await page.mouse.move(px, py); await page.mouse.down(); const t0d = await pageNow();
-        await page.mouse.move(px + dx, py + dy, { steps: 18 }); await sleep(250);
-        const mid = await vt();
-        await page.mouse.move(px, py, { steps: 18 }); await page.mouse.up(); const t1d = await pageNow();
-        const pan = !!(before && mid && (before.x !== mid.x || before.y !== mid.y));
-        drags.push({ z, t0: t0d, t1: t1d, kind: pan ? 'pan' : 'node' });
+        await page.mouse.move(node.x, node.y); await page.mouse.down(); const t0d = await pageNow();
+        await page.mouse.move(node.x + dx, node.y + dy, { steps: 18 });
+        if (d === 2) out.layers.push(await layerSample(`drag@${z}`)); else await sleep(250);
+        const p1 = await page.evaluate((id) => window.__TAP_CANVAS_PERF__?.nodePosition(id) ?? null, node.id).catch(() => null);
+        await page.mouse.move(node.x, node.y, { steps: 18 }); await page.mouse.up(); const t1d = await pageNow();
+        const moved = !!(p0 && p1 && (Math.abs(p0.x - p1.x) > 1 || Math.abs(p0.y - p1.y) > 1));
+        drags.push({ z, t0: t0d, t1: t1d, kind: moved ? 'node' : 'other' });
         await sleep(600);
       }
+      out.layers.push(await layerSample(`after@${z}`));
     }
-    
     out.drags = { node: drags.filter((d) => d.kind === 'node').length, pan: drags.filter((d) => d.kind === 'pan').length };
     out.dumpRequests = { ok: dumpTimes.filter((x) => x === 1).length, failed: dumpTimes.filter((x) => x !== 1).length };
     await cdp.send('Page.stopScreencast');
