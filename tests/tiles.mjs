@@ -17,7 +17,7 @@ import { FE, BFF, launch, signIn, dismiss, sleep, log, result, save, shot } from
 const CANVAS = process.env.CANVAS_ID || '';
 const HOLD_S = Math.max(10, Math.min(120, Number(process.env.CYCLES || 6) * 5)); // the workflow's `cycles` input × 5 s
 const CM_HOST = /^(pr-\d+\.cinemap\.space|cinemap\.tapnow\.ai|.*cinemaptapnow.*\.vercel\.app)$/;
-const CATS = ['cc', 'gpu', 'viz', 'disabled-by-default-cc.debug', 'disabled-by-default-gpu.service', 'memory'].join(',');
+const CATS = ['cc', 'gpu', 'viz', 'disabled-by-default-cc.debug', 'disabled-by-default-gpu.service', 'memory', 'disabled-by-default-memory-infra'].join(',');
 const SIGNAL = /OutOfMemory|OOM|Evict|MemoryPressure|ContextLost|LoseContext|Checkerboard|NotEnoughMemory|OverBudget|ReduceMemory|PurgeMemory|SetMemoryPolicy|DidLoseLayerTreeFrameSink/i;
 
 const url = () => CANVAS.startsWith('view:') ? `https://${FE}/tapflow/view/${CANVAS.slice(5)}?bff_env=${BFF}` : `https://${FE}/p/${CANVAS}?t=c&bff_env=${BFF}`;
@@ -31,12 +31,13 @@ async function pass(name, block) {
     await ctx.addInitScript(() => {
       const top = window === window.top;
       const send = (k) => { try { (top ? window : window.top).postMessage({ __tiles: k }, '*'); } catch {} };
-      if (top) { window.__tiles = { webgl: 0, webgpu: 0, glLost: 0, gpuLost: 0 }; addEventListener('message', (e) => { const k = e.data?.__tiles; if (k && k in window.__tiles) window.__tiles[k]++; }); }
+      if (top) { window.__tiles = { webgl: 0, webgpu: 0, glLost: 0, gpuLost: 0, lost: [] }; addEventListener('message', (e) => { const k = e.data?.__tiles; if (k && k in window.__tiles) window.__tiles[k]++; if (e.data?.__lost && window.__tiles.lost.length < 10) window.__tiles.lost.push(e.data.__lost); }); }
+      const where = () => { try { return location.host.split('.')[0] + (top ? ' top' : ' frame'); } catch { return '?'; } };
       const gc = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function (type, ...a) { const c = gc.call(this, type, ...a); if (c && !this.__t) { if (/webgl/.test(type)) { this.__t = 1; send('webgl'); this.addEventListener('webglcontextlost', () => send('glLost')); } else if (type === 'webgpu') { this.__t = 1; send('webgpu'); } } return c; };
+      HTMLCanvasElement.prototype.getContext = function (type, ...a) { const c = gc.call(this, type, ...a); if (c && !this.__t) { if (/webgl/.test(type)) { this.__t = 1; send('webgl'); this.addEventListener('webglcontextlost', () => send('glLost')); } else if (type === 'webgpu') { this.__t = 1; send('webgpu'); try { (top ? window : window.top).postMessage({ __lost: { at: Math.round(performance.now()), where: where(), reason: 'webgpu-context-made', msg: `${this.width}x${this.height}` } }, '*'); } catch {} } } return c; };
       if (window.OffscreenCanvas) { const og = OffscreenCanvas.prototype.getContext; OffscreenCanvas.prototype.getContext = function (type, ...a) { const c = og.call(this, type, ...a); if (c && !this.__t && /webgl|webgpu/.test(type)) { this.__t = 1; send(type === 'webgpu' ? 'webgpu' : 'webgl'); } return c; }; }
       const rd = window.GPUAdapter?.prototype?.requestDevice;
-      if (rd) window.GPUAdapter.prototype.requestDevice = async function (...a) { const d = await rd.apply(this, a); d.lost?.then(() => send('gpuLost')); return d; };
+      if (rd) window.GPUAdapter.prototype.requestDevice = async function (...a) { const d = await rd.apply(this, a); d.lost?.then((info) => { send('gpuLost'); try { (top ? window : window.top).postMessage({ __lost: { at: Math.round(performance.now()), where: where(), reason: String(info?.reason ?? ''), msg: String(info?.message ?? '').slice(0, 120) } }, '*'); } catch {} }); return d; };
     });
     let blocked = 0;
     if (block) await ctx.route('**/*', (r) => { let h = ''; try { h = new URL(r.request().url()).host; } catch {} if (CM_HOST.test(h)) { blocked++; return r.abort(); } return r.continue(); });
@@ -59,11 +60,19 @@ async function pass(name, block) {
     out.nodes = await page.locator('.react-flow__node').count().catch(() => null);
 
     // trace (browser-wide: GPU process and renderers), folded as it streams
-    const tr = { events: 0, byName: {}, signals: {}, tileMem: [] };
+    const tr = { events: 0, byName: {}, signals: {}, tileMem: [], pname: {}, dumps: [] };
     browserCdp.on('Tracing.dataCollected', ({ value }) => {
       for (const e of value) {
         tr.events++;
         const n = e.name || '';
+        if (e.ph === 'M' && n === 'process_name') tr.pname[e.pid] = e.args?.name;
+        // memory-infra dumps: per process, MB per top-level allocator (gpu, shared_image, skia, dawn, cc, partition_alloc, v8, ...)
+        if (e.ph === 'v' && e.args?.dumps?.allocators) {
+          const al = e.args.dumps.allocators; const by = {};
+          const size = (x) => { const v = x?.attrs?.size?.value; return v ? parseInt(v, 16) : 0; };
+          for (const [name, x] of Object.entries(al)) { const seg = name.split('/'); if (seg.length === 1) by[seg[0]] = Math.max(by[seg[0]] || 0, size(x)); else if (seg.length === 2 && !(seg[0] in al)) by[seg[0] + '*'] = (by[seg[0] + '*'] || 0) + size(x); }
+          tr.dumps.push({ ts: e.ts / 1000, pid: e.pid, by });
+        }
         if (SIGNAL.test(n)) tr.signals[n] = (tr.signals[n] || 0) + 1;
         // cc's tile manager reports its memory state in these; keep the numbers only
         if (/AssignGpuMemoryToTiles|PrepareTiles|TileManager/.test(n)) {
@@ -87,12 +96,43 @@ async function pass(name, block) {
     await page.bringToFront();
     await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: vp.width, maxHeight: vp.height, everyNthFrame: 1 });
     const pane = await page.evaluate(() => { const r = document.querySelector('.react-flow')?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : { x: 0, y: 0, w: innerWidth, h: innerHeight }; });
-    const holdEnd = Date.now() + HOLD_S * 1000;
-    let k = 0;
-    while (Date.now() < holdEnd) { // still view, the mouse wandering over it now and then (Ethan's recording: hovering, no pan)
-      await page.mouse.move(pane.x + pane.w * (0.2 + 0.6 * ((k * 37) % 100) / 100), pane.y + pane.h * (0.2 + 0.6 * ((k * 53) % 100) / 100), { steps: 8 });
-      k++; await sleep(1500);
+    // Ethan 12-02: it blinks while a node is dragged, zoomed out to about a third, not every time. Per zoom level: drags from
+    // points spread over the pane (a point on a node drags the node, on empty canvas it pans: told apart by the viewport
+    // transform), each out and back so the canvas ends where it started. A memory dump every 2 s.
+    const vt = () => page.evaluate(() => { const v = document.querySelector('.react-flow__viewport'); const m = v && getComputedStyle(v).transform; if (!m || m === 'none') return null; const a = new DOMMatrix(m); return { k: +a.a.toFixed(3), x: Math.round(a.e), y: Math.round(a.f) }; }).catch(() => null);
+    const cx = pane.x + pane.w / 2, cy = pane.y + pane.h / 2;
+    const zoomTo = async (target) => {
+      for (let i = 0; i < 40; i++) {
+        const t = await vt(); if (t && Math.abs(t.k - target) / target < 0.08) return t;
+        await page.mouse.move(cx, cy); await page.keyboard.down('Control');
+        await page.mouse.wheel(0, !t || t.k > target ? 120 : -120); await page.keyboard.up('Control'); await sleep(250);
+      }
+      return vt();
+    };
+    const pageNow = () => page.evaluate(() => performance.timeOrigin + performance.now());
+    const drags = []; const dumpTimes = [];
+    const dumper = setInterval(() => { if (traced) browserCdp.send('Tracing.requestMemoryDump', { levelOfDetail: 'light' }).then((r) => dumpTimes.push(r?.success ? 1 : 0)).catch(() => dumpTimes.push(-1)); }, 2000);
+    const ZOOMS = (process.env.ZOOMS || '0.35,0.25,0.5').split(',').map(Number).filter((z) => z > 0);
+    const PER = Math.max(4, Math.round(HOLD_S / 2));
+    out.zooms = [];
+    for (const z of ZOOMS) {
+      const got = await zoomTo(z); out.zooms.push({ want: z, got: got?.k ?? null }); await sleep(2500);
+      for (let d = 0; d < PER; d++) {
+        const px = pane.x + pane.w * (0.15 + 0.7 * ((d * 41 + z * 100) % 100) / 100), py = pane.y + pane.h * (0.15 + 0.7 * ((d * 67 + z * 37) % 100) / 100);
+        const dx = 90 + (d % 3) * 40, dy = (d % 2 ? 1 : -1) * 50;
+        const before = await vt();
+        await page.mouse.move(px, py); await page.mouse.down(); const t0d = await pageNow();
+        await page.mouse.move(px + dx, py + dy, { steps: 18 }); await sleep(250);
+        const mid = await vt();
+        await page.mouse.move(px, py, { steps: 18 }); await page.mouse.up(); const t1d = await pageNow();
+        const pan = !!(before && mid && (before.x !== mid.x || before.y !== mid.y));
+        drags.push({ z, t0: t0d, t1: t1d, kind: pan ? 'pan' : 'node' });
+        await sleep(600);
+      }
     }
+    clearInterval(dumper);
+    out.drags = { node: drags.filter((d) => d.kind === 'node').length, pan: drags.filter((d) => d.kind === 'pan').length };
+    out.dumpRequests = { ok: dumpTimes.filter((x) => x === 1).length, failed: dumpTimes.filter((x) => x !== 1).length };
     await cdp.send('Page.stopScreencast');
     if (traced) { const done = new Promise((r) => browserCdp.once('Tracing.tracingComplete', r)); await browserCdp.send('Tracing.end'); await Promise.race([done, sleep(30000)]); }
     page.bringToFront().catch(() => {});
@@ -127,6 +167,16 @@ async function pass(name, block) {
     // group cells of a frame into patches (bounding box in cells)
     const patches = [];
     for (const i of blinkFrames) { const cs = blinks.filter((b) => b.i === i).map((b) => b.c); const cols = grids[i].cols; const xs = cs.map((c) => c % cols), ys = cs.map((c) => Math.floor(c / cols)); patches.push({ ms: Math.round(grids[i].t - grids[0].t), cells: cs.length, box: `${Math.min(...xs)},${Math.min(...ys)}-${Math.max(...xs)},${Math.max(...ys)}` }); }
+    const inDrag = (t) => { const d = drags.find((x) => t >= x.t0 - 100 && t <= x.t1 + 500); return d ? `${d.kind}@${d.z}` : 'idle'; };
+    for (const p of patches) p.during = inDrag(grids[0].t + p.ms);
+    out.blinkDuring = patches.reduce((a, p) => ((a[p.during] = (a[p.during] || 0) + 1), a), {});
+    // GPU process memory over the run: MB per allocator at first / max / last dump, and during drags vs idle
+    const gpuPid = Object.entries(tr.pname).find(([, n]) => /gpu/i.test(n || ''))?.[0];
+    const mb = (b) => Math.round(b / 1048576);
+    const series = (pid) => tr.dumps.filter((d) => String(d.pid) === String(pid));
+    const summ = (pid) => { const s = series(pid); if (!s.length) return null; const keys = new Set(s.flatMap((d) => Object.keys(d.by))); const o = {}; for (const k of keys) { const v = s.map((d) => d.by[k] || 0); const mx = Math.max(...v); if (mx < 4 * 1048576) continue; o[k] = `${mb(v[0])}→max ${mb(mx)}→${mb(v.at(-1))}`; } return { dumps: s.length, mb: o }; };
+    out.gpuProcess = gpuPid ? summ(gpuPid) : { note: 'no GPU process dumps', processes: Object.values(tr.pname).slice(0, 12) };
+    out.renderers = Object.entries(tr.pname).filter(([, n]) => /renderer/i.test(n || '')).map(([pid]) => summ(pid)).filter(Boolean).slice(0, 6);
     out.frames = grids.length; out.holdS = HOLD_S;
     out.fps = grids.length > 1 ? Math.round((grids.length - 1) / ((grids.at(-1).t - grids[0].t) / 1000)) : 0;
     out.blinkCells = blinks.length; out.blinkFrames = blinkFrames.size; out.patches = patches.slice(0, 30);
