@@ -65,15 +65,16 @@ try {
         const p0 = W.renderer.info.programs?.length ?? 0, f0 = { n: fs.n, ms: fs.ms, slow: fs.slow ?? 0 }; fs.max = 0;
         const t = W.controls.target; let placed = 0;
         pick.forEach((k, j) => { try { W.add(W.KINDS.get(k), {}, [t.x + (j % 4) * 6 - 9, 0, t.z + Math.floor(j / 4) * 6 - 3], 0, true); placed++; } catch { /* 这种放不了 */ } });
-        const tA = performance.now(); let firstVis = null;
+        const tA = performance.now(); let firstVis = null, last = tA, gapMax = 0; const gaps = []; // 自己逐帧量：主线程探针每 250 ms 把 __cmFrameStats.max 读走清零，读到的只是最后一拍（run 46883984541）
         // 等最多 6 s，记新件都看得见的时刻（编译门开着时藏着的件材质 visible=false）
         const allVis = () => W.objects.slice(-placed).every((o) => { let ok = true; o.g.traverse((m) => { if (m.isMesh) for (const mt of [].concat(m.material)) if (mt && mt.visible === false) ok = false; }); return ok; });
-        while (performance.now() - tA < 6000) { await new Promise((r) => requestAnimationFrame(r)); if (firstVis == null && allVis()) firstVis = Math.round(performance.now() - tA); }
+        while (performance.now() - tA < 6000) { await new Promise((r) => requestAnimationFrame(r)); const now = performance.now(), g = now - last; last = now; gaps.push(g); if (g > gapMax) gapMax = g; if (firstVis == null && allVis()) firstVis = Math.round(now - tA); }
+        gaps.sort((a, b) => b - a);
         const dn = fs.n - f0.n;
         return {
           ab: (top.__cmAB ?? window.__cmAB)?.async ?? null, gate: !!W.compileGate?.installed, gateOff: W.compileGateOff ?? null, khr, gpu,
           placed, newPrograms: (W.renderer.info.programs?.length ?? 0) - p0, frames: dn, avgFrame: dn ? +((fs.ms - f0.ms) / dn).toFixed(1) : null,
-          maxFrame: Math.round(fs.max), slow250: (fs.slow ?? 0) - f0.slow, allVisibleMs: firstVis,
+          maxGap: Math.round(gapMax), top3Gaps: gaps.slice(0, 3).map(Math.round), gaps50: gaps.filter((g) => g > 50).length, maxFrameLast250: Math.round(fs.max), slow250: (fs.slow ?? 0) - f0.slow, allVisibleMs: firstVis,
           gateStats: W.compileGate?.stats?.() ?? null, hk: fs.hk ?? null, hkMs: Math.round(fs.hkMs ?? 0),
           near: window.__imm?.attention?.nearStats?.() ?? null,
         };
@@ -86,7 +87,7 @@ try {
   }
   result.rounds = rows;
   const by = (arm, k) => med(rows.filter((r) => r.arm === arm).map((r) => r[k]));
-  result.summary = Object.fromEntries(['off', 'on'].map((arm) => [arm, { settledMs: by(arm, 'settledMs'), maxFrame: by(arm, 'maxFrame'), slow250: by(arm, 'slow250'), avgFrame: by(arm, 'avgFrame'), newPrograms: by(arm, 'newPrograms'), allVisibleMs: by(arm, 'allVisibleMs') }]));
+  result.summary = Object.fromEntries(['off', 'on'].map((arm) => [arm, { settledMs: by(arm, 'settledMs'), maxGap: by(arm, 'maxGap'), gaps50: by(arm, 'gaps50'), slow250: by(arm, 'slow250'), avgFrame: by(arm, 'avgFrame'), newPrograms: by(arm, 'newPrograms'), allVisibleMs: by(arm, 'allVisibleMs') }]));
   log('summary', JSON.stringify(result.summary));
 } catch (e) {
   result.error = String(e?.message || e).slice(0, 300); log('error', result.error); await shot(page, 'error');
