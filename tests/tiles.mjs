@@ -24,8 +24,8 @@ const url = () => CANVAS.startsWith('view:') ? `https://${FE}/tapflow/view/${CAN
 
 /** One pass: open the canvas, hold still, measure. block = abort every CineMap request (no 3D). */
 async function pass(name, block) {
-  const { ctx, page } = await launch(process.env.BROWSER || 'chromium');
-  const out = { name, block };
+  const { ctx, page } = await launch(process.env.BROWSER || 'chromium', { args: (process.env.CHROME_ARGS || '').split(/\s+/).filter(Boolean) });
+  const out = { name, block, chromeArgs: process.env.CHROME_ARGS || '' };
   try {
     // contexts in every frame (iframes included): WebGL / WebGPU made, lost
     await ctx.addInitScript(() => {
@@ -86,10 +86,11 @@ async function pass(name, block) {
       }
     });
     let traced = false;
-    try { await browserCdp.send('Tracing.start', { categories: CATS, transferMode: 'ReportEvents' }); traced = true; } catch (e) { out.traceError = String(e?.message || e).slice(0, 120); }
+    try { await browserCdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: CATS.split(','), memoryDumpConfig: { triggers: [{ mode: 'light', periodic_interval_ms: 2000 }] } } }); traced = true; } catch (e) { out.traceError = String(e?.message || e).slice(0, 120); }
 
     // every compositor frame of the page, as small grey grids
     const cdp = await ctx.newCDPSession(page);
+    if (process.env.MODE === 'a-slow') { const r = Math.max(1, Number(process.env.THROTTLE || 4)); await cdp.send('Emulation.setCPUThrottlingRate', { rate: r }).catch(() => {}); out.cpuThrottle = r; }
     const meter = await ctx.newPage(); await meter.setContent('<canvas id=c></canvas>');
     const vp = page.viewportSize();
     const raw = [];
@@ -114,7 +115,7 @@ async function pass(name, block) {
     };
     const pageNow = () => page.evaluate(() => performance.timeOrigin + performance.now());
     const drags = []; const dumpTimes = [];
-    const dumper = setInterval(() => { if (traced) browserCdp.send('Tracing.requestMemoryDump', { levelOfDetail: 'light' }).then((r) => dumpTimes.push(r?.success ? 1 : 0)).catch(() => dumpTimes.push(-1)); }, 2000);
+    const dumper = null;
     const ZOOMS = (process.env.ZOOMS || '0,5,9,13').split(',').map(Number).filter((z) => z >= 0);
     const PER = Math.max(4, Math.round(HOLD_S / 2));
     out.zooms = [];
@@ -133,7 +134,7 @@ async function pass(name, block) {
         await sleep(600);
       }
     }
-    clearInterval(dumper);
+    
     out.drags = { node: drags.filter((d) => d.kind === 'node').length, pan: drags.filter((d) => d.kind === 'pan').length };
     out.dumpRequests = { ok: dumpTimes.filter((x) => x === 1).length, failed: dumpTimes.filter((x) => x !== 1).length };
     await cdp.send('Page.stopScreencast');
@@ -182,7 +183,7 @@ async function pass(name, block) {
     out.renderers = Object.entries(tr.pname).filter(([, n]) => /renderer/i.test(n || '')).map(([pid]) => summ(pid)).filter(Boolean).slice(0, 6);
     { const fs = await import('node:fs'); const path = await import('node:path'); const { OUT } = await import('./lib.mjs'); const dir = path.join(OUT, `${name}-blinks`); fs.mkdirSync(dir, { recursive: true });
       [...blinkFrames].slice(0, 25).forEach((i, n) => { for (const [j, tag] of [[i - 1, 'a'], [i, 'b'], [i + 1, 'c']]) if (raw[j]) fs.writeFileSync(path.join(dir, `${String(n).padStart(2, '0')}-${tag}.jpg`), Buffer.from(raw[j].data, 'base64')); }); }
-    if (gpuPid) { const m0 = tr.marks[0]?.ts ?? 0; out.gpuSeries = series(gpuPid).map((d) => { const ph = [...tr.marks].reverse().find((m) => m.ts <= d.ts)?.n || 'before'; return `${Math.round((d.ts - m0) / 1000)}s ${ph} gpu ${mb(d.by.gpu || 0)} iosurface ${mb(d.by.iosurface || 0)} skia ${mb(d.by.skia || 0)}`; }); }
+    if (gpuPid) { const m0 = tr.marks[0]?.ts ?? 0; out.gpuSeries = series(gpuPid).filter((_, i, a) => a.length <= 40 || i % Math.ceil(a.length / 40) === 0).map((d) => { const ph = [...tr.marks].reverse().find((m) => m.ts <= d.ts)?.n || 'before'; return `${Math.round((d.ts - m0) / 1000)}s ${ph} gpu ${mb(d.by.gpu || 0)} iosurface ${mb(d.by.iosurface || 0)} skia ${mb(d.by.skia || 0)}`; }); }
     out.frames = grids.length; out.holdS = HOLD_S;
     out.fps = grids.length > 1 ? Math.round((grids.length - 1) / ((grids.at(-1).t - grids[0].t) / 1000)) : 0;
     out.blinkCells = blinks.length; out.blinkFrames = blinkFrames.size; out.patches = patches.slice(0, 30);
@@ -201,7 +202,7 @@ try {
   if (!CANVAS) throw new Error('CANVAS_ID input is required (a canvas id, or view:<id>)');
   // B first would leave CineMap routes blocked in no shared state (each pass is its own browser), order kept A then B
   result.withCinemap = await pass('A-3d', false);
-  result.withoutCinemap = process.env.MODE === 'a' ? { skipped: true, blinkFrames: 0 } : await pass('B-no3d', true);
+  result.withoutCinemap = /^a/.test(process.env.MODE || '') ? { skipped: true, blinkFrames: 0 } : await pass('B-no3d', true);
   const a = result.withCinemap, b = result.withoutCinemap;
   result.verdict = a.error || b.error ? 'incomplete'
     : a.blinkFrames > 0 && b.blinkFrames === 0 ? (Object.keys(a.trace?.signals || {}).length ? 'blinks only with 3D, tile memory signals in A: GPU memory' : 'blinks only with 3D (no memory signal caught in the trace)')
