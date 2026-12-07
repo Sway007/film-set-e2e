@@ -71,6 +71,14 @@ on:
         description: chromium only, a browser installed on the Mac instead of Playwright's Chromium (chrome = Google Chrome, which plays H.264)
         required: false
         default: ''
+      fe_host_b:
+        description: dragpaint test, the front-end host to compare against (the build before the fix)
+        required: false
+        default: ''
+      vercel_share_b:
+        description: dragpaint test, Vercel share token of fe_host_b
+        required: false
+        default: ''
       chrome_args:
         description: tiles test, extra Chrome switches, space separated (e.g. --force-gpu-mem-available-mb=512)
         required: false
@@ -95,7 +103,7 @@ jobs:
       # The repo is public: mask the preview share token and the canvas id before any step shows them. Read from the event
       # file, so the values never appear in a script line either.
       - name: Mask inputs
-        run: node -e "const i=require(process.env.GITHUB_EVENT_PATH).inputs||{};for(const k of ['vercel_share','canvas_id','video_key','cm_share'])if(i[k])console.log('::add-mask::'+i[k])"
+        run: node -e "const i=require(process.env.GITHUB_EVENT_PATH).inputs||{};for(const k of ['vercel_share','canvas_id','video_key','cm_share','vercel_share_b'])if(i[k])console.log('::add-mask::'+i[k])"
       - run: npm install --no-audit --no-fund
       - run: npx playwright install ${{ inputs.browser }}
       - name: Run
@@ -117,6 +125,8 @@ jobs:
           BG_TEST: ${{ inputs.bg_test }}
           CM_SHARE: ${{ inputs.cm_share }}
           CHROME_ARGS: ${{ inputs.chrome_args }}
+          FE_HOST_B: ${{ inputs.fe_host_b }}
+          VERCEL_SHARE_B: ${{ inputs.vercel_share_b }}
           T_USER: ${{ secrets.TAPNOW_USER }}
           T_PASS: ${{ secrets.TAPNOW_PASS }}
           # Screenshots and the screen recording stay on this Mac, in ~/.film-set-e2e/results/run-<n>-<test>-<browser>
