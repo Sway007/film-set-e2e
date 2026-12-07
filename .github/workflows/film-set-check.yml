@@ -154,7 +154,7 @@ jobs:
           if-no-files-found: ignore
       # tiles only: the run's screenshots, blink frames and screen recordings leave this Mac encrypted the same way, kept one day
       - name: Encrypt tiles results
-        if: ${{ always() && inputs.test == 'tiles' && inputs.video_key != '' }}
+        if: ${{ always() && (inputs.test == 'tiles' || inputs.test == 'dragpaint') && inputs.video_key != '' }}
         env:
           KEY: ${{ inputs.video_key }}
           RUN_TAG: run-${{ github.run_number }}-${{ inputs.test }}-${{ inputs.browser }}
@@ -165,7 +165,7 @@ jobs:
           ls -l "$RUNNER_TEMP/tl"
       # the account's artifact storage is full: the ciphertext goes to a throwaway branch results-<run>, deleted after pickup
       - name: Push tiles ciphertext
-        if: ${{ always() && inputs.test == 'tiles' && inputs.video_key != '' }}
+        if: ${{ always() && (inputs.test == 'tiles' || inputs.test == 'dragpaint') && inputs.video_key != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -48,7 +48,7 @@ async function pass(b) {
     const P = (fn, ...a) => page.evaluate(({ fn, a }) => window.__TAP_CANVAS_PERF__?.[fn]?.(...a) ?? null, { fn, a }).catch(() => null);
     for (let i = 0; i < 60 && !(await P('gpuReady')); i++) await sleep(1000);
     out.gpuReady = !!(await P('gpuReady'));
-    if (!out.gpuReady) { await shot(page, `${b.name}-nogpu`); throw new Error('WebGPU canvas not ready'); }
+    if (!out.gpuReady) { out.diag = await page.evaluate(() => ({ url: location.pathname.slice(0, 40), hook: !!window.__TAP_CANVAS_PERF__, rt: window.__TAP_CANVAS_PERF__?.gpuRuntime ?? null, attr: document.documentElement.getAttribute('data-canvas-webgpu'), gpu: !!navigator.gpu, btns: [...document.querySelectorAll('button')].map((e) => (e.innerText || '').trim()).filter((t) => /Canvas|画布/.test(t)).slice(0, 5) })).catch((e) => String(e)); await shot(page, `${b.name}-nogpu`); throw new Error('WebGPU canvas not ready ' + JSON.stringify(out.diag)); }
     const pr = await P('paneRect'); await P('fitView'); await sleep(1500);
     const v0 = await P('getViewport'); const z = 0.28; const fcx = (pr.width / 2 - v0.x) / v0.zoom, fcy = (pr.height / 2 - v0.y) / v0.zoom;
     await P('setViewport', { x: pr.width / 2 - fcx * z, y: pr.height / 2 - fcy * z, zoom: z }); await sleep(3000);
