@@ -241,9 +241,11 @@ try {
   for (let i = 0; i < 30 && r; i++) { const dx = r.x + r.w / 2 - 800, dy = r.y + Math.min(r.h, 400) / 2 - 500; if (Math.abs(dx) < 40 && Math.abs(dy) < 40) break; await page.mouse.wheel(Math.max(-800, Math.min(800, dx / 1.2)), Math.max(-800, Math.min(800, dy / 1.2))); await sleep(400); r = await rect(); }
   await sleep(5000);
   await page.click(`${sel} button:has-text("Enter 3D film set")`, { timeout: 30000 });
-  let ed = null;
+  let ed = null; const edLog = []; result.editorLog = edLog; result.editorState = [];
+  ctx.on('console', (m) => { try { const u = m.location()?.url || ''; if (/\/app\/procgen\//.test(u) && edLog.length < 120) edLog.push(`${m.type()} ${m.text().slice(0, 200)}`); } catch {} });
   for (let i = 0; i < 150 && !ed; i++) {
     await sleep(1000);
+    if (i % 10 === 9) for (const f of page.frames()) { if (!/editor\.html/.test(f.url())) continue; const st = await f.evaluate(() => ({ rs: document.readyState, w: !!window.__workshop, sun: !!window.__workshop?.sun, amb: !!window.__workshop?.ambience, res: performance.getEntriesByType('resource').length, txt: (document.body?.innerText || '').slice(0, 120) })).catch((e) => ({ err: String(e?.message || e).slice(0, 80) })); result.editorState.push({ i, ...st }); }
     if (i === 60 || i === 105) { const rb = page.getByRole('button', { name: /^Retry$/ }); if (await rb.count().catch(() => 0)) { log('popup says it could not connect; Retry'); await shot(page, `retry-${i}`); await rb.first().click().catch(() => {}); } }
     for (const f of page.frames()) { if (!/editor\.html/.test(f.url())) continue; if (await f.evaluate(() => !!window.__workshop?.sun && !!window.__workshop?.ambience).catch(() => false)) { ed = f; break; } } }
   result.cmNet = cmNet.slice(-30); result.frames = page.frames().map((f) => { try { const u = new URL(f.url()); return `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 40)}`; } catch { return ''; } }).filter(Boolean).slice(0, 12);
