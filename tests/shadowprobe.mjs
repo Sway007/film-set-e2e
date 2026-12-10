@@ -181,7 +181,7 @@ try {
   // the set's card, found by its node id; panned into the middle (the card's "Enter 3D film set" button opens the popup)
   const sel = `[data-id="${cfg.node}"]`;
   const rect = () => page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }, sel);
-  let r = await rect(); result.cardFound = !!r;
+  let r = await rect(); for (let i = 0; i < 30 && !r; i++) { await sleep(2000); r = await rect(); } result.cardFound = !!r; // the canvas can take longer than 20 s to draw (run #212)
   if (!r) { await shot(page, 'no-card'); throw new Error('set card not found (no access to this canvas, or not drawn as DOM)'); }
   await page.mouse.move(800, 500);
   for (let i = 0; i < 30 && r; i++) { const dx = r.x + r.w / 2 - 800, dy = r.y + Math.min(r.h, 400) / 2 - 500; if (Math.abs(dx) < 40 && Math.abs(dy) < 40) break; await page.mouse.wheel(Math.max(-800, Math.min(800, dx / 1.2)), Math.max(-800, Math.min(800, dy / 1.2))); await sleep(400); r = await rect(); }
