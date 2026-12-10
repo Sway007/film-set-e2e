@@ -107,7 +107,17 @@ try {
     const f0 = window.fetch; window.fetch = function (i, o) { const m = String(o?.method || (i && i.method) || 'GET').toUpperCase(); if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, i?.url || i); return Promise.reject(new TypeError('read-only probe')); } return f0.apply(this, arguments); };
     const o0 = XMLHttpRequest.prototype.open, s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.open = function (m, u) { this.__ro = [String(m).toUpperCase(), u]; return o0.apply(this, arguments); };
     XMLHttpRequest.prototype.send = function () { const [m, u] = this.__ro || ['GET']; if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, u); this.abort(); return; } return s0.apply(this, arguments); };
-    if (navigator.sendBeacon) navigator.sendBeacon = (u) => { note('BEACON', u); return false; }; return 1; };
+    if (navigator.sendBeacon) navigator.sendBeacon = (u) => { note('BEACON', u); return false; };
+    // multi-person rooms / scene sync (scene-transport.js, scene-sync.js, Supabase realtime) write over WebSocket / DataChannel, not HTTP:
+    // every send is dropped and counted (the prototype patch also covers sockets that were already open)
+    window.__roWs = { ws: 0, dc: 0, hosts: {} };
+    if (window.WebSocket) WebSocket.prototype.send = function () { window.__roWs.ws++; try { const h = new URL(this.url).host; window.__roWs.hosts[h] = (window.__roWs.hosts[h] || 0) + 1; } catch {} };
+    if (window.RTCDataChannel) RTCDataChannel.prototype.send = function () { window.__roWs.dc++; };
+    return 1; };
+  // sockets opened from here on (also from workers): connect through Playwright, pass server -> page, drop page -> server
+  blocked.wsRouted = 0; blocked.wsRoutedHosts = {};
+  if (ctx.routeWebSocket) await ctx.routeWebSocket(/.*/, (ws) => { const server = ws.connectToServer(); let h = '?'; try { h = new URL(ws.url()).host; } catch {}
+    ws.onMessage(() => { blocked.wsRouted++; blocked.wsRoutedHosts[h] = (blocked.wsRoutedHosts[h] || 0) + 1; }); server.onMessage((m) => ws.send(m)); }).catch((e) => log('routeWebSocket unavailable', String(e).slice(0, 100)));
   for (const f of page.frames()) await f.evaluate(GUARD).catch(() => {});
   page.on('framenavigated', (f) => { f.evaluate(GUARD).catch(() => {}); });
   // probe + screenshots side by side
@@ -136,8 +146,10 @@ try {
     if (a.m !== b.m || a.size !== b.size || a.mapW !== b.mapW || (dl != null && dl > 2 && !camMoved)) jumps.push({ t: b.t, dLum: dl, camMoved, m: `${a.m}→${b.m}`, size: `${a.size}→${b.size}`, mapW: `${a.mapW}→${b.mapW}`, auto: b.auto, need: b.need, mPre: b.mPre, full: `${a.full}→${b.full}`, skip: `${a.skip}→${b.skip}`, why: b.why, busy: b.busy, d: b.d });
   }
   result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, stillJumps: jumps.filter((j) => j.dLum != null && j.dLum > 2 && !j.camMoved).length, acts: P.acts, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 60), err: P.err };
-  for (const f of page.frames()) { const g = await f.evaluate(() => window.__roGuard || []).catch(() => []); blocked.inPage.push(...g); }
-  blocked.inPage = blocked.inPage.slice(0, 60); log('BLOCKED WRITES', JSON.stringify({ byHost: blocked.byHost, inPage: blocked.inPage.length }));
+  blocked.wsDropped = 0; blocked.dcDropped = 0; blocked.wsHosts = {};
+  for (const f of page.frames()) { const g = await f.evaluate(() => window.__roGuard || []).catch(() => []); blocked.inPage.push(...g);
+    const w = await f.evaluate(() => window.__roWs || null).catch(() => null); if (w) { blocked.wsDropped += w.ws; blocked.dcDropped += w.dc; for (const [h, n] of Object.entries(w.hosts)) blocked.wsHosts[h] = (blocked.wsHosts[h] || 0) + n; } }
+  blocked.inPage = blocked.inPage.slice(0, 60); log('BLOCKED WRITES', JSON.stringify({ byHost: blocked.byHost, inPage: blocked.inPage.length, ws: blocked.wsDropped, dc: blocked.dcDropped, wsHosts: blocked.wsHosts, wsRouted: blocked.wsRouted, wsRoutedHosts: blocked.wsRoutedHosts }));
   log('PROBE', JSON.stringify(result.probe).slice(0, 4000));
   await shot(page, 'popup-end');
 } catch (e) { result.error = String(e?.message || e).slice(0, 400); log('ERROR', result.error); }
