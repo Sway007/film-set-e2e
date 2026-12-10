@@ -15,7 +15,10 @@ const { OUT, log, result, save, sleep } = await import('./lib.mjs');
 
 const ROOT = await openBundle('cm1371');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json' };
-const srv = http.createServer((q, s) => { const p = path.join(ROOT, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (!p.startsWith(ROOT) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { s.writeHead(404); return s.end(); } s.writeHead(200, { 'content-type': TYPES[path.extname(p)] || 'application/octet-stream', 'cache-control': 'no-store' }); fs.createReadStream(p).pipe(s); });
+// /__visprobe: a bare page that reports its own visibility (and a 1 s timer tick count) to /__vis; used by rawHideCheck, no Playwright in the way
+const visLog = [];
+const VISPROBE = `<!doctype html><title>vis probe</title><script>const id=new URLSearchParams(location.search).get('id');let ticks=0;const say=(why)=>fetch('/__vis?id='+id+'&why='+why+'&state='+document.visibilityState+'&ticks='+ticks,{cache:'no-store'}).catch(()=>{});document.addEventListener('visibilitychange',()=>say('change'));setInterval(()=>{ticks++;if(ticks%2===0)say('tick');},1000);say('load');</script>`;
+const srv = http.createServer((q, s) => { { const u = new URL(q.url, 'http://x'); if (u.pathname === '/__vis') { visLog.push({ t: Date.now(), ...Object.fromEntries(u.searchParams) }); s.writeHead(204); return s.end(); } if (u.pathname === '/__visprobe') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(VISPROBE); } } const p = path.join(ROOT, decodeURIComponent(new URL(q.url, 'http://x').pathname)); if (!p.startsWith(ROOT) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { s.writeHead(404); return s.end(); } s.writeHead(200, { 'content-type': TYPES[path.extname(p)] || 'application/octet-stream', 'cache-control': 'no-store' }); fs.createReadStream(p).pipe(s); });
 await new Promise((r) => srv.listen(8765, '127.0.0.1', r));
 const BASE = 'http://127.0.0.1:8765/bg-e2e/top.html?render=clips&canvas=c1&embed=node&auth=canvas&runner=1';
 
@@ -38,6 +41,25 @@ const launchReal = () => chromium.launch(process.env.CHROME_PATH
   : { channel: process.env.CHROME_CHANNEL || 'chrome', headless: process.env.HEADLESS === '1', ignoreDefaultArgs: REAL_ARGS_OFF });
 async function realVisibility(ctx, page) { try { const c = await ctx.newCDPSession(page); await c.send('Emulation.setFocusEmulationEnabled', { enabled: false }); return true; } catch (e) { log('focus emulation could not be turned off', String(e?.message || e).slice(0, 120)); return false; } }
 // Before any scenario: can this machine really put the tab in the background? (cover tab, then minimised window) → which way works, or none
+// The same question without Playwright: Google Chrome started directly (own throwaway profile, so the person's Chrome is not touched),
+// tab A opened, then tab B opened in the same window (comes to the front). Does A report 'hidden', and do its timers slow down?
+async function rawHideCheck() {
+  const { spawn } = await import('node:child_process'), os = await import('node:os');
+  const bin = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!fs.existsSync(bin)) return { ok: false, err: 'no Chrome binary' };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bgraw-')), args = [`--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check'];
+  const a = spawn(bin, [...args, '--new-window', 'http://127.0.0.1:8765/__visprobe?id=A'], { stdio: 'ignore' });
+  await sleep(6000);
+  const b = spawn(bin, [...args, 'http://127.0.0.1:8765/__visprobe?id=B'], { stdio: 'ignore' }); // same profile: a new tab in the running Chrome
+  const tB = Date.now(); await sleep(70000);
+  const A = visLog.filter((x) => x.id === 'A'), lastA = A[A.length - 1];
+  const out = { aReports: A.length, aStates: [...new Set(A.map((x) => x.state))], aChange: A.filter((x) => x.why === 'change').map((x) => `${((x.t - tB) / 1000).toFixed(1)}s ${x.state}`), bSeen: visLog.some((x) => x.id === 'B'),
+    aTicksAfterB: lastA ? Number(lastA.ticks) - Number((A.filter((x) => x.t <= tB).pop() || { ticks: 0 }).ticks) : null };
+  out.ok = A.some((x) => x.t > tB && x.state === 'hidden');
+  try { a.kill(); b.kill(); } catch {} await sleep(1500); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  log('RAWHIDECHECK', JSON.stringify(out)); return out;
+}
+
 async function hideCheck() {
   const browser = await launchReal(), ctx = await browser.newContext({ viewport: { width: 1000, height: 700 } }), page = await ctx.newPage();
   const out = { focusEmulationOff: await realVisibility(ctx, page) };
@@ -131,6 +153,7 @@ try {
   // most important: claimed in front, hidden mid open / settle, must finish hidden with no hand-back
   // c3faa48b0: opened and hidden at once, the clips only in the list 5 s after load (the tab is already behind): look → bring the assistant page → claim hidden
   result.hideCheck = await hideCheck();
+  if (!result.hideCheck.ok) result.rawHideCheck = await rawHideCheck();
   if (!result.hideCheck.ok) throw new Error(`the tab cannot be put in the background on this machine: ${JSON.stringify(result.hideCheck)}`);
   result.newHiddenStart = await scenario('new-hidden-start', { query: `n=2&seconds=${Q ? 2 : 20}&avail=5`, hideAtStart: true, wantDone: 2, limitS: Q ? 90 : 330 });
   result.newMid = await scenario('new-mid', { query: `n=${Q ? 2 : 3}&seconds=${Q ? 2 : 30}`, hideAfterClaim: true, wantDone: Q ? 2 : 3, limitS: Q ? 90 : 420 });
