@@ -30,10 +30,31 @@ function mp4Info(buf) {
   return { duration_s: +(mdur / mts).toFixed(3), tracks, bytes: buf.length };
 }
 
+// A real person's Chrome: Playwright's defaults switch off background timer throttling, renderer backgrounding and occluded-window
+// detection, and emulate focus on every page (a tab put behind another one still reads 'visible'). All of that is undone here.
+const REAL_ARGS_OFF = ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-ipc-flooding-protection'];
+const launchReal = () => chromium.launch(process.env.CHROME_PATH
+  ? { executablePath: process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: REAL_ARGS_OFF }
+  : { channel: process.env.CHROME_CHANNEL || 'chrome', headless: process.env.HEADLESS === '1', ignoreDefaultArgs: REAL_ARGS_OFF });
+async function realVisibility(ctx, page) { try { const c = await ctx.newCDPSession(page); await c.send('Emulation.setFocusEmulationEnabled', { enabled: false }); return true; } catch (e) { log('focus emulation could not be turned off', String(e?.message || e).slice(0, 120)); return false; } }
+// Before any scenario: can this machine really put the tab in the background? (cover tab, then minimised window) → which way works, or none
+async function hideCheck() {
+  const browser = await launchReal(), ctx = await browser.newContext({ viewport: { width: 1000, height: 700 } }), page = await ctx.newPage();
+  const out = { focusEmulationOff: await realVisibility(ctx, page) };
+  await page.goto('http://127.0.0.1:8765/bg-e2e/snap.json').catch(() => {});
+  const vis = () => page.evaluate(() => document.visibilityState).catch(() => 'err');
+  out.start = await vis();
+  const cover = await ctx.newPage(); await cover.goto('about:blank'); await cover.bringToFront(); await sleep(2000); out.coverTab = await vis();
+  if (out.coverTab !== 'hidden') { try { const cdp = await ctx.newCDPSession(page); const { windowId } = await cdp.send('Browser.getWindowForTarget'); await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }); await sleep(2000); out.minimised = await vis(); } catch (e) { out.minimised = `err ${String(e?.message || e).slice(0, 80)}`; } }
+  await cover.close().catch(() => {}); await page.bringToFront().catch(() => {}); await sleep(1000); out.back = await vis();
+  out.ok = out.coverTab === 'hidden' || out.minimised === 'hidden';
+  await browser.close(); log('HIDECHECK', JSON.stringify(out)); return out;
+}
+
 async function scenario(name, { query, hideAtStart, hideAfterClaim, hideAfterDone, showAfterS, wantDone, limitS }) {
-  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, headless: true } : { channel: process.env.CHROME_CHANNEL || 'chrome', headless: process.env.HEADLESS === '1' });
+  const browser = await launchReal();
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 700 } });
-  const page = await ctx.newPage();
+  const page = await ctx.newPage(); await realVisibility(ctx, page);
   const errors = []; page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 200)); });
   const t0 = Date.now(), at = () => Math.round((Date.now() - t0) / 1000);
@@ -109,6 +130,8 @@ try {
   const Q = process.env.QUICK === '1'; // local dry run of this script only
   // most important: claimed in front, hidden mid open / settle, must finish hidden with no hand-back
   // c3faa48b0: opened and hidden at once, the clips only in the list 5 s after load (the tab is already behind): look → bring the assistant page → claim hidden
+  result.hideCheck = await hideCheck();
+  if (!result.hideCheck.ok) throw new Error(`the tab cannot be put in the background on this machine: ${JSON.stringify(result.hideCheck)}`);
   result.newHiddenStart = await scenario('new-hidden-start', { query: `n=2&seconds=${Q ? 2 : 20}&avail=5`, hideAtStart: true, wantDone: 2, limitS: Q ? 90 : 330 });
   result.newMid = await scenario('new-mid', { query: `n=${Q ? 2 : 3}&seconds=${Q ? 2 : 30}`, hideAfterClaim: true, wantDone: Q ? 2 : 3, limitS: Q ? 90 : 420 });
   // the first clip done in front, then hidden; the rest only after 330 s behind (past Chrome's 5-minute intensive throttling)
