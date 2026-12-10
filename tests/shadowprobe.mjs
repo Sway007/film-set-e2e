@@ -71,7 +71,11 @@ const PROBE = (seconds) => new Promise((resolve) => {
   const inventory = () => { const a = []; scene.traverse((o) => { if (!o.isLight) return; const p = o.getWorldPosition(sun.position.clone()); a.push({ type: o.type, nm: lname(o), cast: !!o.castShadow, vis: o.visible, I: +(+o.intensity).toFixed(3), p: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), dist: o.distance ?? null, map: o.shadow ? o.shadow.mapSize.x : null, au: o.shadow?.autoUpdate ?? null, bias: o.shadow?.bias ?? null, nb: o.shadow?.normalBias ?? null, nf: o.shadow ? [o.shadow.camera.near, o.shadow.camera.far].map((x) => +(+x).toFixed(2)) : null, color: o.color?.getHexString?.() }); }); return a; };
   scan(); LP.inv = inventory(); LP.armed = true;
   const rsm = W.renderer?.shadowMap; let smCalls = [];
-  if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); } catch {} return r0.apply(this, arguments); }; }
+  // occluders a point light's shadow pass would draw right now (visible chain, castShadow, within its range): count, instance count and
+  // a weighted sum of their world positions. If this changes between draws while the camera stands still, the map's content changes.
+  const _v = sun.position.clone(); let occ = null;
+  const occSig = (pl) => { const lp = pl.getWorldPosition(sun.position.clone()), R = (pl.distance || 12) + 1; let n = 0, ni = 0, h = 0, hv = 0; scene.traverseVisible((o) => { if (!(o.isMesh && o.castShadow)) return; _v.setFromMatrixPosition(o.matrixWorld); const r = o.geometry?.boundingSphere?.radius ?? 0; if (_v.distanceTo(lp) > R + r * Math.max(o.scale.x, o.scale.y, o.scale.z) && !o.isInstancedMesh) return; n++; if (o.isInstancedMesh) { ni += o.count; hv += o.count * 7.31; } h += _v.x * 1.13 + _v.y * 2.71 + _v.z * 3.97 + n * 0.017; }); return [n, ni, +h.toFixed(3), +hv.toFixed(2)]; };
+  if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); if (sc === scene && rsm.needsUpdate && !occ) { const pl = lights.find((l) => l.isPointLight); if (pl) occ = occSig(pl); } } catch {} return r0.apply(this, arguments); }; }
   const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null;
   const lumHi = (src) => { try { l2.drawImage(src, 0, 0, 192, 108); const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; } } const o = lprev ? [+(dd / g.length).toFixed(3), n6] : null; lprev = g; return o; } catch { return null; } };
   let fN = 0;
@@ -86,7 +90,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     try {
       if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) {
         const sh = sun.shadow, c = sh.camera;
-        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, lb: st?.lastBypass, er: st?.err ? String(st.err).slice(0, 80) : null, texel: amb?.light?.texel ?? null, lum: lum(r.domElement), lh: lumHi(r.domElement), L: lightRows(), sm: smCalls, pose: LP.pose ?? 0 }); smCalls = [];
+        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, lb: st?.lastBypass, er: st?.err ? String(st.err).slice(0, 80) : null, texel: amb?.light?.texel ?? null, lum: lum(r.domElement), lh: lumHi(r.domElement), L: lightRows(), sm: smCalls, occ, pose: LP.pose ?? 0, idle: window.__nodeIdle ? (window.__nodeIdle.asleep ? 1 : 0) : null }); smCalls = []; occ = null;
       } else out.other++;
     } catch (e) { out.err = String(e); }
     return oa?.apply(this, arguments);
@@ -112,9 +116,10 @@ const POSE = (n) => {
   if (!c) return { err: 'no shadow-casting light besides the sun' };
   const p = c.l.getWorldPosition(sun.position.clone());
   let fy = null; try { fy = W.solidTopAt?.(p.x, p.z, p.y - 0.05); } catch {} if (!Number.isFinite(fy)) fy = p.y - 3;
-  const off = [[3.2, 3.6, 3.2], [-2.6, 1.7, 1.4], [0.6, Math.max(2.5, (p.y - fy) * 0.85), 0.6]][(n - 1) % 3];
-  const tx = n === 2 ? p.x + 1.2 : p.x, tz = n === 2 ? p.z - 0.6 : p.z;
-  W.camera.position.set(p.x + off[0], fy + off[1], p.z + off[2]); W.controls.target.set(tx, fy, tz); W.controls.update?.();
+  // inside the room, near the lamp: eye a little below the lamp, looking down at the floor a few metres away (three directions)
+  const h = Math.max(1.2, Math.min(1.8, (p.y - fy) * 0.7));
+  const cams = [[0.8, h, 1.6, -0.6, -1.8], [-0.9, h, -1.4, 0.7, 1.8], [1.4, h, -0.3, -1.8, 0.3]], q = cams[(n - 1) % 3];
+  W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.();
   LP.pose = n; const r = { n, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
@@ -280,6 +285,7 @@ try {
       nextAct = Date.now() - t0 + 8000;
     }
     if (k >= steps.length && poseN < 3 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN }); }
+    if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }
   const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
