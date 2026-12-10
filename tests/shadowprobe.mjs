@@ -96,10 +96,20 @@ try {
   result.cmNet = cmNet.slice(-30); result.frames = page.frames().map((f) => { try { const u = new URL(f.url()); return `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 40)}`; } catch { return ''; } }).filter(Boolean).slice(0, 12);
   result.editorFrame = !!ed; if (!ed) { await shot(page, 'no-editor'); throw new Error('editor frame never came up (3D view did not load)'); }
   await sleep(8000); await shot(page, 'popup-open');
-  // read-only guard: moving the camera changes the scene's saved state (ui/save.js keeps the camera pose), so from here on every
-  // write request to a TapNow / CineMap host is aborted and only counted (method + masked path); GET / HEAD / OPTIONS pass
-  const blocked = []; result.blockedWrites = blocked;
-  await ctx.route((u) => /(^|\.)tapnow\.ai$/.test(u.hostname), (route) => { const q = route.request(); const m = q.method(); if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return route.continue(); try { const u = new URL(q.url()); if (blocked.length < 40) blocked.push(`${m} ${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').replace(/[0-9a-f]{20,}/g, ':h').slice(0, 60)}`); } catch {} return route.abort(); });
+  // read-only guard: moving the camera changes the scene's saved state (ui/save.js keeps the camera pose), so from here on EVERY write
+  // request (anything but GET / HEAD / OPTIONS) to ANY host is aborted and counted per host: tapnow.ai, cinemap.tapnow.ai, Supabase,
+  // storage, whatever the save path uses. Two layers: the browser context's router, and fetch / XHR / sendBeacon patched inside every
+  // frame of the popup page (catches anything the router would not see). Reads still pass, so the view keeps rendering.
+  const blocked = { byHost: {}, paths: [], inPage: [] }; result.blockedWrites = blocked;
+  const mask = (u) => `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').replace(/[0-9a-f]{20,}/g, ':h').slice(0, 60)}`;
+  await ctx.route('**/*', (route) => { const q = route.request(); const m = q.method(); if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return route.continue(); try { const u = new URL(q.url()); blocked.byHost[u.host] = (blocked.byHost[u.host] || 0) + 1; if (blocked.paths.length < 60) blocked.paths.push(`${m} ${mask(u)}`); } catch {} return route.abort(); });
+  const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; const note = (m, u) => { try { const x = new URL(u, location.href); window.__roGuard.push(`${m} ${x.host}`); } catch {} };
+    const f0 = window.fetch; window.fetch = function (i, o) { const m = String(o?.method || (i && i.method) || 'GET').toUpperCase(); if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, i?.url || i); return Promise.reject(new TypeError('read-only probe')); } return f0.apply(this, arguments); };
+    const o0 = XMLHttpRequest.prototype.open, s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.open = function (m, u) { this.__ro = [String(m).toUpperCase(), u]; return o0.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function () { const [m, u] = this.__ro || ['GET']; if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, u); this.abort(); return; } return s0.apply(this, arguments); };
+    if (navigator.sendBeacon) navigator.sendBeacon = (u) => { note('BEACON', u); return false; }; return 1; };
+  for (const f of page.frames()) await f.evaluate(GUARD).catch(() => {});
+  page.on('framenavigated', (f) => { f.evaluate(GUARD).catch(() => {}); });
   // probe + screenshots side by side
   const probe = ed.evaluate(PROBE, PROBE_S);
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
@@ -126,6 +136,8 @@ try {
     if (a.m !== b.m || a.size !== b.size || a.mapW !== b.mapW || (dl != null && dl > 2 && !camMoved)) jumps.push({ t: b.t, dLum: dl, camMoved, m: `${a.m}→${b.m}`, size: `${a.size}→${b.size}`, mapW: `${a.mapW}→${b.mapW}`, auto: b.auto, need: b.need, mPre: b.mPre, full: `${a.full}→${b.full}`, skip: `${a.skip}→${b.skip}`, why: b.why, busy: b.busy, d: b.d });
   }
   result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, stillJumps: jumps.filter((j) => j.dLum != null && j.dLum > 2 && !j.camMoved).length, acts: P.acts, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 60), err: P.err };
+  for (const f of page.frames()) { const g = await f.evaluate(() => window.__roGuard || []).catch(() => []); blocked.inPage.push(...g); }
+  blocked.inPage = blocked.inPage.slice(0, 60); log('BLOCKED WRITES', JSON.stringify({ byHost: blocked.byHost, inPage: blocked.inPage.length }));
   log('PROBE', JSON.stringify(result.probe).slice(0, 4000));
   await shot(page, 'popup-end');
 } catch (e) { result.error = String(e?.message || e).slice(0, 400); log('ERROR', result.error); }
