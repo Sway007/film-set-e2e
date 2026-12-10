@@ -124,6 +124,7 @@ try {
   });
   const shadowLog = []; result.shadowLog = shadowLog; const edErrors = []; result.editorErrors = edErrors;
   ctx.on('console', (msg) => { try { const t = msg.text(); if (/^\[perf\.shadow\]/.test(t) && shadowLog.length < 200) shadowLog.push({ at: Date.now(), t: t.slice(0, 120) }); else if (msg.type() === 'error' && /\/app\/procgen\//.test(msg.location()?.url || '') && edErrors.length < 30) edErrors.push(t.slice(0, 160)); } catch {} });
+  const reqFail = []; result.requestFailed = reqFail; ctx.on('requestfailed', (q) => { try { const u = new URL(q.url()); if (/cinemap\./.test(u.host) && reqFail.length < 30) reqFail.push(`${q.failure()?.errorText || '?'} ${mask(u)}`); } catch {} });
   page.on('pageerror', (e) => { if (edErrors.length < 30) edErrors.push(`pageerror ${String(e?.message || e).slice(0, 160)}`); });
   if (CMP) {
     const swap = { host: CMP, query: CMQ, pass: null, build: null, redirects: 0, served: 0, bytes: 0, statuses: {}, errors: [], htmlRefs: 0 }; result.swap = swap;
@@ -175,7 +176,11 @@ try {
         const r = await pvFetch(`https://${CMP}/v/${PB}${rel}${u.search}`); const body = Buffer.from(r.body, 'base64');
         swap.served++; swap.bytes += body.length; swap.statuses[r.status] = (swap.statuses[r.status] || 0) + 1;
         if (r.status >= 400 && swap.errors.length < 20) swap.errors.push(`${r.status} ${rel.slice(0, 80)}`);
-        return await route.fulfill({ status: r.status, headers: { ...Object.fromEntries(r.headers.filter(([k]) => !DROP.has(k))), 'cache-control': 'no-store' }, body });
+        // the preview's frame-ancestors lists the test TapNow hosts, not app.tapnow.ai, so the framed editor page was refused (run #214: one
+        // file served, then nothing): that one directive is dropped (and X-Frame-Options); the rest of its policy (script hashes) stays
+        const hs = Object.fromEntries(r.headers.filter(([k]) => !DROP.has(k) && k !== 'x-frame-options'));
+        for (const k of ['content-security-policy', 'content-security-policy-report-only']) if (hs[k]) { const v = hs[k].split(';').filter((d) => !/^\s*frame-ancestors\b/i.test(d)).join(';'); if (v !== hs[k]) swap.faDropped = (swap.faDropped || 0) + 1; hs[k] = v; }
+        return await route.fulfill({ status: r.status, headers: { ...hs, 'cache-control': 'no-store' }, body });
       } catch (e) { if (swap.errors.length < 20) swap.errors.push(`${rel.slice(0, 80)}: ${String(e?.message || e).slice(0, 100)}`); return route.abort().catch(() => {}); }
     });
     // in the editor frame, before its first script: the debug switch goes into its address (the cache reads location.search when it
