@@ -14,6 +14,16 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
 const PROBE_S = Math.max(60, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time
+const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
+// cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
+// world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
+// for (/v/<production build>/app/procgen/editor.html) is redirected inside this browser to the same page under the preview's build number,
+// and every /v/<preview build>/app/** file is answered with the preview's bytes (fetched from a tab on the preview host). Nothing is
+// changed on either deployment. cmQuery is added to the editor page's query (default perf.shadow.debug=1: the cache logs why it hands
+// frames to three). The preview's code runs against production data, so from the editor's first request on, every write it makes is
+// blocked (except the stateless /api/engine/* compute calls the world needs to load); the production pages keep #204's rules.
+const CMP = String(cfg.cmPreview || '').trim(), CMQ = cfg.cmQuery ?? (CMP ? 'perf.shadow.debug=1' : '');
+if (CMP) process.env.SW_BLOCK = '1'; // a service worker answering /v/ requests from its cache would bypass the swap
 
 /** Production sign-in (no preview BFF binding): the profile's own session first, else the repo's TAPNOW_USER / TAPNOW_PASS. */
 async function signInProd(page) {
@@ -53,7 +63,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     try {
       if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) {
         const sh = sun.shadow, c = sh.camera;
-        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, texel: amb?.light?.texel ?? null, lum: lum(r.domElement) });
+        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, lb: st?.lastBypass, er: st?.err ? String(st.err).slice(0, 80) : null, texel: amb?.light?.texel ?? null, lum: lum(r.domElement) });
       } else out.other++;
     } catch (e) { out.err = String(e); }
     return oa?.apply(this, arguments);
@@ -61,10 +71,27 @@ const PROBE = (seconds) => new Promise((resolve) => {
   setTimeout(() => {
     scene.onBeforeRender = ob; scene.onAfterRender = oa;
     out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
+    out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
+    out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
+    out.loc = { build: (location.pathname.match(/\/v\/([0-9a-f]{6,40})\//) || [])[1] || null, debug: /[?&]perf\.shadow\.debug=1\b/.test(location.search) };
     out.mats = [...ids.keys()].map((k, i) => ({ i, m: k.split(',').map(Number) }));
     resolve(out);
   }, seconds * 1000);
 });
+
+const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; const note = (m, u) => { try { const x = new URL(u, location.href); window.__roGuard.push(`${m} ${x.host}`); } catch {} };
+    // __roAllowEngine (editor frames of a preview swap, before the probe only): same-host /api/engine/* compute calls pass
+    const engineOk = (u) => { try { const x = new URL(u, location.href); return !!window.__roAllowEngine && x.host === location.host && x.pathname.startsWith('/api/engine/'); } catch { return false; } };
+    const f0 = window.fetch; window.fetch = function (i, o) { const m = String(o?.method || (i && i.method) || 'GET').toUpperCase(); if (!['GET', 'HEAD', 'OPTIONS'].includes(m) && !engineOk(i?.url || i)) { note(m, i?.url || i); return Promise.reject(new TypeError('read-only probe')); } return f0.apply(this, arguments); };
+    const o0 = XMLHttpRequest.prototype.open, s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.open = function (m, u) { this.__ro = [String(m).toUpperCase(), u]; return o0.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function () { const [m, u] = this.__ro || ['GET']; if (!['GET', 'HEAD', 'OPTIONS'].includes(m) && !engineOk(u)) { note(m, u); this.abort(); return; } return s0.apply(this, arguments); };
+    if (navigator.sendBeacon) navigator.sendBeacon = (u) => { note('BEACON', u); return false; };
+    // multi-person rooms / scene sync (scene-transport.js, scene-sync.js, Supabase realtime) write over WebSocket / DataChannel, not HTTP:
+    // every send is dropped and counted (the prototype patch also covers sockets that were already open)
+    window.__roWs = { ws: 0, dc: 0, hosts: {} };
+    if (window.WebSocket) WebSocket.prototype.send = function () { window.__roWs.ws++; try { const h = new URL(this.url).host; window.__roWs.hosts[h] = (window.__roWs.hosts[h] || 0) + 1; } catch {} };
+    if (window.RTCDataChannel) RTCDataChannel.prototype.send = function () { window.__roWs.dc++; };
+    return 1; };
 
 let ctx = null;
 try {
@@ -77,6 +104,77 @@ try {
   const cm = await ctx.newPage(); await cm.goto(`https://${cfg.cinemap || 'cinemap.tapnow.ai'}/?from=tapnow`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(15000);
   result.cinemapTop = { host: (() => { try { return new URL(cm.url()).host; } catch { return ''; } })(), path: (() => { try { return new URL(cm.url()).pathname.slice(0, 30); } catch { return ''; } })(), title: (await cm.title().catch(() => '')).slice(0, 60) };
   await shot(cm, 'cinemap-top'); await cm.close();
+  // write guard, installed now and switched by phase: 0 = nothing blocked (#204 before the probe), 1 = writes from the editor frame (the
+  // preview's code) blocked, 2 = from the probe on, every write to any host blocked (#204)
+  const blocked = { byHost: {}, paths: [], inPage: [], pre: { byHost: {}, paths: [], passedByHost: {}, passedPaths: [], inPage: [], ws: 0, dc: 0, wsHosts: {} } }; result.blockedWrites = blocked;
+  const mask = (u) => `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').replace(/[0-9a-f]{20,}/g, ':h').slice(0, 60)}`;
+  let phase = 0;
+  await ctx.route('**/*', (route) => {
+    const q = route.request(); const m = q.method(); if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS' || phase === 0) return route.fallback();
+    let u = null; try { u = new URL(q.url()); } catch {}
+    if (phase === 1) {
+      let fu = null; try { fu = q.frame().url(); } catch {}
+      const cmHost = !!u && /cinemap\./.test(u.host), fromEditor = fu == null ? cmHost : /\/app\/procgen\//.test(fu) && /cinemap\./.test(fu);
+      const P = blocked.pre;
+      if (!fromEditor || (u && u.host === CM_HOST && u.pathname.startsWith('/api/engine/'))) { if (u) { P.passedByHost[u.host] = (P.passedByHost[u.host] || 0) + 1; if (P.passedPaths.length < 40) P.passedPaths.push(`${m} ${mask(u)}${fromEditor ? ' (editor)' : ''}`); } return route.fallback(); }
+      if (u) { P.byHost[u.host] = (P.byHost[u.host] || 0) + 1; if (P.paths.length < 40) P.paths.push(`${m} ${mask(u)}`); } return route.abort();
+    }
+    if (u) { blocked.byHost[u.host] = (blocked.byHost[u.host] || 0) + 1; if (blocked.paths.length < 60) blocked.paths.push(`${m} ${mask(u)}`); } return route.abort();
+  });
+  const shadowLog = []; result.shadowLog = shadowLog; const edErrors = []; result.editorErrors = edErrors;
+  ctx.on('console', (msg) => { try { const t = msg.text(); if (/^\[perf\.shadow\]/.test(t) && shadowLog.length < 200) shadowLog.push({ at: Date.now(), t: t.slice(0, 120) }); else if (msg.type() === 'error' && /\/app\/procgen\//.test(msg.location()?.url || '') && edErrors.length < 30) edErrors.push(t.slice(0, 160)); } catch {} });
+  page.on('pageerror', (e) => { if (edErrors.length < 30) edErrors.push(`pageerror ${String(e?.message || e).slice(0, 160)}`); });
+  if (CMP) {
+    const swap = { host: CMP, query: CMQ, pass: null, build: null, redirects: 0, served: 0, bytes: 0, statuses: {}, errors: [], htmlRefs: 0 }; result.swap = swap;
+    const pv = await ctx.newPage();
+    await pv.goto(`https://${CMP}/app/procgen/no-swipe-back.js`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch((e) => log('preview tab', String(e?.message || e).slice(0, 120)));
+    await sleep(8000);
+    const pvFetch = (u) => pv.evaluate(async (url) => {
+      const r = await fetch(url, { credentials: 'include', cache: 'no-store' }); const b = new Uint8Array(await r.arrayBuffer());
+      let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+      return { status: r.status, url: r.url, headers: [...r.headers], body: btoa(s) };
+    }, u);
+    const tryEditor = async () => { const r = await pvFetch(`https://${CMP}/v/0000000000/app/procgen/editor.html`);
+      let build = (new URL(r.url).pathname.match(/^\/v\/([0-9a-f]{6,40})\/app\//) || [])[1] || null;
+      if (r.status === 200 && (!build || build === '0000000000')) { const n = {}; for (const m of Buffer.from(r.body, 'base64').toString('utf8').matchAll(/\/v\/([0-9a-f]{10})\/app\//g)) if (m[1] !== '0000000000') n[m[1]] = (n[m[1]] || 0) + 1; build = Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || build; } // no skew redirect: the build the page links to
+      return { r, build }; };
+    const ok = (t) => t.r && t.r.status === 200 && t.build && t.build !== '0000000000';
+    let t = await tryEditor().catch((e) => ({ err: String(e?.message || e).slice(0, 160) }));
+    swap.firstTry = t.r ? { status: t.r.status, build: !!t.build } : t;
+    if (!ok(t)) {
+      // the preview's engine gate wants an engine pass (wb_pass). Previews sign passes with the same company key as production, so the
+      // pass the production CineMap session already holds is offered to the preview host too. Only that one cookie: the session's own
+      // cookies (wb_access / wb_refresh) never leave cinemap.tapnow.ai. The value is never printed.
+      const pc = (await ctx.cookies(`https://${CM_HOST}/`)).find((c) => c.name === 'wb_pass');
+      if (pc) {
+        await ctx.addCookies([{ name: 'wb_pass', value: pc.value, domain: CMP, path: '/', expires: pc.expires > 0 ? pc.expires : -1, httpOnly: true, secure: true, sameSite: 'Lax' }]);
+        swap.pass = 'production engine pass'; t = await tryEditor().catch((e) => ({ err: String(e?.message || e).slice(0, 160) }));
+      } else swap.pass = 'no engine pass on the production CineMap session';
+    } else swap.pass = 'preview host already open';
+    swap.secondTry = t.r ? { status: t.r.status, build: !!t.build } : t;
+    if (!ok(t)) { await shot(pv, 'preview-tab'); throw new Error(`preview editor not reachable (${JSON.stringify(swap.secondTry).slice(0, 120)}, pass: ${swap.pass})`); }
+    const PB = t.build; swap.build = PB; swap.htmlRefs = (Buffer.from(t.r.body, 'base64').toString('utf8').match(new RegExp(`/v/${PB}/`, 'g')) || []).length;
+    const EDITOR = /^\/v\/[0-9a-f]{6,40}\/app\/procgen\/editor\.html$/;
+    const need = new URLSearchParams(CMQ);
+    const DROP = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'set-cookie']);
+    await ctx.route((u) => u.host === CM_HOST && (EDITOR.test(u.pathname) || u.pathname.startsWith(`/v/${PB}/app/`)), async (route) => {
+      const q = route.request(); if (q.method() !== 'GET' && q.method() !== 'HEAD') return route.fallback();
+      const u = new URL(q.url());
+      if (EDITOR.test(u.pathname) && (!u.pathname.startsWith(`/v/${PB}/`) || [...need].some(([k, v]) => u.searchParams.get(k) !== v))) {
+        const sp = new URLSearchParams(u.search); for (const [k, v] of need) sp.set(k, v); swap.redirects++;
+        return route.fulfill({ status: 302, headers: { location: `https://${CM_HOST}/v/${PB}/app/procgen/editor.html?${sp}`, 'cache-control': 'no-store' } });
+      }
+      try {
+        const r = await pvFetch(`https://${CMP}${u.pathname}${u.search}`); const body = Buffer.from(r.body, 'base64');
+        swap.served++; swap.bytes += body.length; swap.statuses[r.status] = (swap.statuses[r.status] || 0) + 1;
+        return await route.fulfill({ status: r.status, headers: { ...Object.fromEntries(r.headers.filter(([k]) => !DROP.has(k))), 'cache-control': 'no-store' }, body });
+      } catch (e) { if (swap.errors.length < 20) swap.errors.push(`${u.pathname.slice(0, 80)}: ${String(e?.message || e).slice(0, 100)}`); return route.abort().catch(() => {}); }
+    });
+    // the editor frame's own write guard from its first script on (fetch / XHR / beacon / WebSocket / DataChannel), compute calls excepted
+    await ctx.addInitScript({ content: `if (/cinemap\\./.test(location.host) && /\\/app\\/procgen\\//.test(location.pathname)) { window.__roAllowEngine = true; (${GUARD.toString()})(); }` });
+    await page.bringToFront(); phase = 1;
+    log('preview swap ready', JSON.stringify({ host: CMP, pass: swap.pass, htmlRefs: swap.htmlRefs }));
+  }
   await page.goto(`https://${APP}/p/${cfg.canvas}?t=c`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(20000); await dismiss(page);
   result.canvasOpened = /\/p\//.test(page.url());
   // the set's card, found by its node id; panned into the middle (the card's "Enter 3D film set" button opens the popup)
@@ -100,26 +198,16 @@ try {
   // request (anything but GET / HEAD / OPTIONS) to ANY host is aborted and counted per host: tapnow.ai, cinemap.tapnow.ai, Supabase,
   // storage, whatever the save path uses. Two layers: the browser context's router, and fetch / XHR / sendBeacon patched inside every
   // frame of the popup page (catches anything the router would not see). Reads still pass, so the view keeps rendering.
-  const blocked = { byHost: {}, paths: [], inPage: [] }; result.blockedWrites = blocked;
-  const mask = (u) => `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').replace(/[0-9a-f]{20,}/g, ':h').slice(0, 60)}`;
-  await ctx.route('**/*', (route) => { const q = route.request(); const m = q.method(); if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return route.continue(); try { const u = new URL(q.url()); blocked.byHost[u.host] = (blocked.byHost[u.host] || 0) + 1; if (blocked.paths.length < 60) blocked.paths.push(`${m} ${mask(u)}`); } catch {} return route.abort(); });
-  const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; const note = (m, u) => { try { const x = new URL(u, location.href); window.__roGuard.push(`${m} ${x.host}`); } catch {} };
-    const f0 = window.fetch; window.fetch = function (i, o) { const m = String(o?.method || (i && i.method) || 'GET').toUpperCase(); if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, i?.url || i); return Promise.reject(new TypeError('read-only probe')); } return f0.apply(this, arguments); };
-    const o0 = XMLHttpRequest.prototype.open, s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.open = function (m, u) { this.__ro = [String(m).toUpperCase(), u]; return o0.apply(this, arguments); };
-    XMLHttpRequest.prototype.send = function () { const [m, u] = this.__ro || ['GET']; if (!['GET', 'HEAD', 'OPTIONS'].includes(m)) { note(m, u); this.abort(); return; } return s0.apply(this, arguments); };
-    if (navigator.sendBeacon) navigator.sendBeacon = (u) => { note('BEACON', u); return false; };
-    // multi-person rooms / scene sync (scene-transport.js, scene-sync.js, Supabase realtime) write over WebSocket / DataChannel, not HTTP:
-    // every send is dropped and counted (the prototype patch also covers sockets that were already open)
-    window.__roWs = { ws: 0, dc: 0, hosts: {} };
-    if (window.WebSocket) WebSocket.prototype.send = function () { window.__roWs.ws++; try { const h = new URL(this.url).host; window.__roWs.hosts[h] = (window.__roWs.hosts[h] || 0) + 1; } catch {} };
-    if (window.RTCDataChannel) RTCDataChannel.prototype.send = function () { window.__roWs.dc++; };
-    return 1; };
+  // what the editor's guard caught before the probe (preview swap only), then the full guard (#204) from here on
+  for (const f of page.frames()) { const g = await f.evaluate(() => { const r = { g: (window.__roGuard || []).splice(0), w: window.__roWs ? { ...window.__roWs } : null }; window.__roAllowEngine = false; if (window.__roWs) window.__roWs = { ws: 0, dc: 0, hosts: {} }; return r; }).catch(() => null);
+    if (g) { blocked.pre.inPage.push(...g.g); if (g.w) { blocked.pre.ws += g.w.ws; blocked.pre.dc += g.w.dc; for (const [h, n] of Object.entries(g.w.hosts)) blocked.pre.wsHosts[h] = (blocked.pre.wsHosts[h] || 0) + n; } } }
+  phase = 2;
   // sockets opened from here on (also from workers): connect through Playwright, pass server -> page, drop page -> server
   blocked.wsRouted = 0; blocked.wsRoutedHosts = {};
   if (ctx.routeWebSocket) await ctx.routeWebSocket(/.*/, (ws) => { const server = ws.connectToServer(); let h = '?'; try { h = new URL(ws.url()).host; } catch {}
     ws.onMessage(() => { blocked.wsRouted++; blocked.wsRoutedHosts[h] = (blocked.wsRoutedHosts[h] || 0) + 1; }); server.onMessage((m) => ws.send(m)); }).catch((e) => log('routeWebSocket unavailable', String(e).slice(0, 100)));
   for (const f of page.frames()) await f.evaluate(GUARD).catch(() => {});
-  page.on('framenavigated', (f) => { f.evaluate(GUARD).catch(() => {}); });
+  page.on('framenavigated', (f) => { f.evaluate(GUARD).then(() => f.evaluate(() => { window.__roAllowEngine = false; })).catch(() => {}); });
   // probe + screenshots side by side
   const probe = ed.evaluate(PROBE, PROBE_S);
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
@@ -145,7 +233,10 @@ try {
     const a = F[i - 1], b = F[i]; const dl = b.lum?.[1] ?? null, camMoved = a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 0.01);
     if (a.m !== b.m || a.size !== b.size || a.mapW !== b.mapW || (dl != null && dl > 2 && !camMoved)) jumps.push({ t: b.t, dLum: dl, camMoved, m: `${a.m}→${b.m}`, size: `${a.size}→${b.size}`, mapW: `${a.mapW}→${b.mapW}`, auto: b.auto, need: b.need, mPre: b.mPre, full: `${a.full}→${b.full}`, skip: `${a.skip}→${b.skip}`, why: b.why, busy: b.busy, d: b.d });
   }
-  result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, stillJumps: jumps.filter((j) => j.dLum != null && j.dLum > 2 && !j.camMoved).length, acts: P.acts, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 60), err: P.err };
+  result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, stillJumps: jumps.filter((j) => j.dLum != null && j.dLum > 2 && !j.camMoved).length, acts: P.acts, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 60), err: P.err, bypassEnd: P.bypassEnd, statsEnd: P.statsEnd, loc: P.loc,
+    abAlt: F.filter((f, i) => i >= 2 && f.m === F[i - 2].m && f.m !== F[i - 1].m).length,
+    stillLumMedian: (() => { const a = F.filter((f, i) => i > 0 && f.lum?.[1] != null && !F[i - 1].cam.some((x, j) => Math.abs(x - f.cam[j]) > 0.01)).map((f) => f.lum[1]).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : null; })(),
+    lastBypassSeen: [...new Set(F.map((f) => f.lb ?? '(n/a)'))] };
   blocked.wsDropped = 0; blocked.dcDropped = 0; blocked.wsHosts = {};
   for (const f of page.frames()) { const g = await f.evaluate(() => window.__roGuard || []).catch(() => []); blocked.inPage.push(...g);
     const w = await f.evaluate(() => window.__roWs || null).catch(() => null); if (w) { blocked.wsDropped += w.ws; blocked.dcDropped += w.dc; for (const [h, n] of Object.entries(w.hosts)) blocked.wsHosts[h] = (blocked.wsHosts[h] || 0) + n; } }
