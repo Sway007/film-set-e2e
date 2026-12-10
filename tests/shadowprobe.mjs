@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Math.max(110, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 3 interior framings held 16 s each
+const PROBE_S = Math.max(110, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
 const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
 // cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
 // world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
@@ -118,8 +118,11 @@ const POSE = (n) => {
   let fy = null; try { fy = W.solidTopAt?.(p.x, p.z, p.y - 0.05); } catch {} if (!Number.isFinite(fy)) fy = p.y - 3;
   // inside the room, near the lamp: eye a little below the lamp, looking down at the floor a few metres away (three directions)
   const h = Math.max(1.2, Math.min(1.8, (p.y - fy) * 0.7));
-  const cams = [[0.8, h, 1.6, -0.6, -1.8], [-0.9, h, -1.4, 0.7, 1.8], [1.4, h, -0.3, -1.8, 0.3]], q = cams[(n - 1) % 3];
+  // 1 = view A, 2 = view B, 3 = view A again (same pose, later: does the picture come back the same?), 4 = from A, a slow dolly
+  // sideways 1.5 m over 8 s (1-2 cm a frame, like a careful orbit), then still
+  const cams = [[0.8, h, 1.6, -0.6, -1.8], [-0.9, h, -1.4, 0.7, 1.8], [0.8, h, 1.6, -0.6, -1.8], [0.8, h, 1.6, -0.6, -1.8]], q = cams[(n - 1) % 4];
   W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.();
+  if (n === 4) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   LP.pose = n; const r = { n, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
@@ -274,7 +277,7 @@ try {
   const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
   const box = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const r = f?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
-  const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0, poseN = 0; const POSE_AT = 58000, POSE_HOLD = 16000;
+  const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0, poseN = 0; const POSE_AT = 58000, POSE_HOLD = 12000;
   const steps = [['wheel', -250], ['wheel', -250], ['turn', 140], ['wheel', 200], ['turn', -200], ['wheel', -300]];
   while (Date.now() - t0 < PROBE_S * 1000 - 500) {
     const n = shotsAt.length; await page.screenshot({ path: path.join(OUT, `p${String(n).padStart(3, '0')}.png`) }).catch(() => {}); shotsAt.push(Date.now());
@@ -284,7 +287,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 3 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN }); }
+    if (k >= steps.length && poseN < 4 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN }); }
     if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }
