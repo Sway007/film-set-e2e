@@ -2,10 +2,10 @@
 // The bundle holds the clip render page's code from the PR plus stand-in pages around it (a fake clip queue, a stand-in editor that
 // settles on its main loop and renders each clip frame by frame through the real encoder). Served from 127.0.0.1; nothing goes online.
 // Scenarios (each in a fresh Chrome window):
-//  new-late  : the tab goes behind another tab at once; the clips only appear in the queue after 330 s (so they start once Chrome's
-//              5-minute intensive throttling applies); 4 clips × 20 s. Pass = all done while hidden, no pause, no hand-back.
-//  new-mid   : visible at first; hidden right after the first claim (mid open / settle); 3 clips × 30 s.
-//  old-late  : the same page with ?keep=off (the behaviour before the PR): hidden at once, clips appear after 20 s; watched for 150 s.
+//  new-mid       : claimed in front, hidden right after the claim (mid open / settle); 3 clips × 30 s. Pass = all done hidden, no hand-back.
+//  new-warm-late : first clip done in front, then hidden; clips 2-4 enter the queue 330 s later (past the 5-minute throttling); claim delay recorded.
+//  new-cold      : hidden from the start: no claim expected until back in front (keep-running not up yet), then all done.
+//  old-mid       : ?keep=off (before the PR), hidden after the claim: paused / handed back.
 import { chromium } from 'playwright';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -30,7 +30,7 @@ function mp4Info(buf) {
   return { duration_s: +(mdur / mts).toFixed(3), tracks, bytes: buf.length };
 }
 
-async function scenario(name, { query, hideAtStart, hideAfterClaim, wantDone, limitS }) {
+async function scenario(name, { query, hideAtStart, hideAfterClaim, hideAfterDone, showAfterS, wantDone, limitS }) {
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, headless: true } : { channel: process.env.CHROME_CHANNEL || 'chrome', headless: process.env.HEADLESS === '1' });
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 700 } });
   const page = await ctx.newPage();
@@ -48,7 +48,7 @@ async function scenario(name, { query, hideAtStart, hideAfterClaim, wantDone, li
     }
     log(name, 'hidden via', hidMethod, '→', vis); return vis;
   };
-  let hidAt = null, hiddenOk = null;
+  let hidAt = null, hiddenOk = null, shownAt = null, batch2Wall = null;
   if (hideAtStart) { await sleep(1000); hiddenOk = (await hide()) === 'hidden'; hidAt = at(); }
   const sample = () => page.evaluate(() => {
     const L = window.__log ?? [], last = [...L].reverse().find((x) => x.msg === 'rendering' && x.pct != null);
@@ -60,13 +60,22 @@ async function scenario(name, { query, hideAtStart, hideAfterClaim, wantDone, li
     await sleep(5000);
     const s = await sample().catch((e) => ({ err: String(e?.message || e).slice(0, 80) })); s.t = at(); timeline.push(s);
     if (hideAfterClaim && hidAt == null && s.claims >= 1) { hiddenOk = (await hide()) === 'hidden'; hidAt = at(); }
+    // warm: the first clip done in front (the assistant page is up), then hidden, and only then the rest of the queue starts its clock
+    if (hideAfterDone && hidAt == null && s.done >= 1) { hiddenOk = (await hide()) === 'hidden'; hidAt = at(); batch2Wall = await page.evaluate(() => { window.__startBatch2(); return Date.now(); }); }
+    // cold: hidden from the start; back in front after showAfterS (the PR claims only once keep-running can be borrowed)
+    if (showAfterS && hidAt != null && shownAt == null && s.t - hidAt >= showAfterS) { if (cover) { await cover.close().catch(() => {}); cover = null; } await page.bringToFront(); shownAt = at(); s.shown = await page.evaluate(() => document.visibilityState); log(name, 'back in front', s.shown); }
     if (timeline.length % 6 === 0) log(name, JSON.stringify(s));
     if (s.done >= wantDone) break;
   }
   const final = await sample().catch(() => null);
-  const clips = await page.evaluate(() => { try { const ed = document.getElementById('studio').contentWindow.document.getElementById('ws').contentWindow; return Object.entries(ed.__clips ?? {}).map(([k, c]) => { const u = new Uint8Array(c.buf); let x = ''; for (let i = 0; i < u.length; i += 0x8000) x += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return { id: k.slice(-2), frames: c.frames, T: c.T, settleMs: c.settleMs, ms: c.ms, b64: btoa(x) }; }); } catch (e) { return String(e); } }).catch((e) => String(e));
   const L = await page.evaluate(() => window.__log).catch(() => []);
-  const out = { name, hidMethod, hiddenOk, hidAt, final, seconds: at(), errors: errors.slice(0, 10), clips: [] };
+  const clips = await page.evaluate(() => { try { const ed = document.getElementById('studio').contentWindow.document.getElementById('ws').contentWindow; return Object.entries(ed.__clips ?? {}).map(([k, c]) => { const u = new Uint8Array(c.buf); let x = ''; for (let i = 0; i < u.length; i += 0x8000) x += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return { id: k.slice(-2), frames: c.frames, T: c.T, settleMs: c.settleMs, ms: c.ms, b64: btoa(x) }; }); } catch (e) { return String(e); } }).catch((e) => String(e));
+  const out = { name, hidMethod, hiddenOk, hidAt, shownAt, final, seconds: at(), errors: errors.slice(0, 10), clips: [] };
+  // per clip: when it was claimed / done (s since load), whether hidden then; for the warm case the delay from the queue opening to the claim
+  const w0 = await page.evaluate(() => window.__wall0).catch(() => null), b2 = Number(new URL(`${BASE}&${query}`).searchParams.get('batch2'));
+  out.perClip = [...new Set((L || []).filter((x) => x.id).map((x) => x.id))].map((id) => { const c = L.find((x) => x.id === id && x.call === 'claim'), d = L.find((x) => x.id === id && x.msg === 'done'), rel = L.filter((x) => x.id === id && x.call === 'release').length, pz = L.filter((x) => x.id === id && x.msg === 'paused').length;
+    const availWall = batch2Wall != null && !id.endsWith('01') ? batch2Wall + b2 * 1000 : null;
+    return { id: id.slice(-2), claimS: c ? +(c.t / 1000).toFixed(1) : null, claimHidden: c?.hidden ?? null, doneS: d ? +(d.t / 1000).toFixed(1) : null, doneHidden: d?.hidden ?? null, releases: rel, paused: pz, availToClaimS: availWall != null && c && w0 ? +((w0 + c.t - availWall) / 1000).toFixed(1) : null }; });
   // each clip as Chrome sees it: written to disk, its MP4 boxes read, then played in a visible tab (duration, size, decoded frames)
   if (Array.isArray(clips)) for (const c of clips) {
     const buf = Buffer.from(c.b64, 'base64'), f = path.join(OUT, `${name}-${c.id}.mp4`); fs.writeFileSync(f, buf);
@@ -93,8 +102,13 @@ async function scenario(name, { query, hideAtStart, hideAfterClaim, wantDone, li
 try {
   result.chrome = 'Google Chrome (channel chrome), headed, real background';
   const Q = process.env.QUICK === '1'; // local dry run of this script only
-  result.newLate = await scenario('new-late', { query: `n=${Q ? 2 : 4}&seconds=${Q ? 2 : 20}&avail=${Q ? 3 : 330}`, hideAtStart: true, wantDone: Q ? 2 : 4, limitS: Q ? 60 : 660 });
-  result.newMid = await scenario('new-mid', { query: `n=${Q ? 2 : 3}&seconds=${Q ? 2 : 30}`, hideAfterClaim: true, wantDone: Q ? 2 : 3, limitS: Q ? 60 : 300 });
-  result.oldLate = await scenario('old-late', { query: `n=2&seconds=4&avail=${Q ? 3 : 20}&keep=off`, hideAtStart: true, wantDone: 2, limitS: Q ? 40 : 150 });
+  // most important: claimed in front, hidden mid open / settle, must finish hidden with no hand-back
+  result.newMid = await scenario('new-mid', { query: `n=${Q ? 2 : 3}&seconds=${Q ? 2 : 30}`, hideAfterClaim: true, wantDone: Q ? 2 : 3, limitS: Q ? 90 : 420 });
+  // warm: first clip done in front, then hidden; the rest only enter the queue 330 s later (past Chrome's 5-minute throttling; idle list checks back off up to 5 min)
+  result.newWarmLate = await scenario('new-warm-late', { query: `n=${Q ? 2 : 4}&seconds=${Q ? 2 : 20}&batch2=${Q ? 5 : 330}`, hideAfterDone: true, wantDone: Q ? 2 : 4, limitS: Q ? 120 : 1080 });
+  // cold: hidden from the start with clips waiting: expected no claim while keep-running is not up; claims once back in front
+  result.newCold = await scenario('new-cold', { query: 'n=2&seconds=4&avail=5', hideAtStart: true, showAfterS: Q ? 20 : 120, wantDone: 2, limitS: Q ? 80 : 260 });
+  // before the PR (?keep=off): hidden after the claim → paused / handed back
+  result.oldMid = await scenario('old-mid', { query: `n=2&seconds=${Q ? 2 : 30}&keep=off`, hideAfterClaim: true, wantDone: 2, limitS: Q ? 60 : 150 });
 } catch (e) { result.error = String(e?.stack || e).slice(0, 600); log('ERROR', result.error); }
 finally { save(); srv.close(); }
