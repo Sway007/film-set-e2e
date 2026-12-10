@@ -81,7 +81,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
 
 const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; const note = (m, u) => { try { const x = new URL(u, location.href); window.__roGuard.push(`${m} ${x.host}`); } catch {} };
     // __roAllowEngine (editor frames of a preview swap, before the probe only): same-host /api/engine/* compute calls pass
-    const engineOk = (u) => { try { const x = new URL(u, location.href); return !!window.__roAllowEngine && x.host === location.host && x.pathname.startsWith('/api/engine/'); } catch { return false; } };
+    const engineOk = (u) => { try { const x = new URL(u, location.href); return !!window.__roAllowEngine && x.host === location.host && (x.pathname.startsWith('/api/engine/') || x.pathname === '/api/assets/sign'); } catch { return false; } };
     const f0 = window.fetch; window.fetch = function (i, o) { const m = String(o?.method || (i && i.method) || 'GET').toUpperCase(); if (!['GET', 'HEAD', 'OPTIONS'].includes(m) && !engineOk(i?.url || i)) { note(m, i?.url || i); return Promise.reject(new TypeError('read-only probe')); } return f0.apply(this, arguments); };
     const o0 = XMLHttpRequest.prototype.open, s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.open = function (m, u) { this.__ro = [String(m).toUpperCase(), u]; return o0.apply(this, arguments); };
     XMLHttpRequest.prototype.send = function () { const [m, u] = this.__ro || ['GET']; if (!['GET', 'HEAD', 'OPTIONS'].includes(m) && !engineOk(u)) { note(m, u); this.abort(); return; } return s0.apply(this, arguments); };
@@ -117,7 +117,7 @@ try {
       let fu = null; try { fu = q.frame().url(); } catch {}
       const cmHost = !!u && /cinemap\./.test(u.host), fromEditor = fu == null ? cmHost : /\/app\/procgen\//.test(fu) && /cinemap\./.test(fu);
       const P = blocked.pre;
-      if (!fromEditor || (u && u.host === CM_HOST && u.pathname.startsWith('/api/engine/'))) { if (u) { P.passedByHost[u.host] = (P.passedByHost[u.host] || 0) + 1; if (P.passedPaths.length < 40) P.passedPaths.push(`${m} ${mask(u)}${fromEditor ? ' (editor)' : ''}`); } return route.fallback(); }
+      if (!fromEditor || (u && u.host === CM_HOST && (u.pathname.startsWith('/api/engine/') || u.pathname === '/api/assets/sign'))) { if (u) { P.passedByHost[u.host] = (P.passedByHost[u.host] || 0) + 1; if (P.passedPaths.length < 40) P.passedPaths.push(`${m} ${mask(u)}${fromEditor ? ' (editor)' : ''}`); } return route.fallback(); }
       if (u) { P.byHost[u.host] = (P.byHost[u.host] || 0) + 1; if (P.paths.length < 40) P.paths.push(`${m} ${mask(u)}`); } return route.abort();
     }
     if (u) { blocked.byHost[u.host] = (blocked.byHost[u.host] || 0) + 1; if (blocked.paths.length < 60) blocked.paths.push(`${m} ${mask(u)}`); } return route.abort();
@@ -158,21 +158,30 @@ try {
     const EDITOR = /^\/v\/[0-9a-f]{6,40}\/app\/procgen\/editor\.html$/;
     const need = new URLSearchParams(CMQ);
     const DROP = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'set-cookie']);
-    await ctx.route((u) => u.host === CM_HOST && (EDITOR.test(u.pathname) || u.pathname.startsWith(`/v/${PB}/app/`)), async (route) => {
+    // Playwright does not route the request a fulfilled redirect leads to (run #213: the 302 went to production, which sent it back to
+    // its own build), so the editor page is answered in place with the preview's HTML. Its absolute links point at /v/<preview build>/;
+    // its relative ones resolve under the production build's folder, so editor-frame requests for any other build (or none) are
+    // answered with the preview's file of the same path too. The production /p/ page's own requests are left alone.
+    const ANY = /^\/(?:v\/[0-9a-f]{6,40}\/)?app\//;
+    const editorReq = (q) => { try { const f = q.frame(); return /\/app\/procgen\//.test(f.url()) ? 'editor' : null; } catch { return 'worker'; } };
+    swap.otherBuild = 0; swap.workerReq = 0;
+    await ctx.route((u) => u.host === CM_HOST && (EDITOR.test(u.pathname) || ANY.test(u.pathname)), async (route) => {
       const q = route.request(); if (q.method() !== 'GET' && q.method() !== 'HEAD') return route.fallback();
       const u = new URL(q.url());
-      if (EDITOR.test(u.pathname) && (!u.pathname.startsWith(`/v/${PB}/`) || [...need].some(([k, v]) => u.searchParams.get(k) !== v))) {
-        const sp = new URLSearchParams(u.search); for (const [k, v] of need) sp.set(k, v); swap.redirects++;
-        return route.fulfill({ status: 302, headers: { location: `https://${CM_HOST}/v/${PB}/app/procgen/editor.html?${sp}`, 'cache-control': 'no-store' } });
-      }
+      let rel = u.pathname.replace(/^\/v\/[0-9a-f]{6,40}\//, '/');
+      if (!EDITOR.test(u.pathname) && !u.pathname.startsWith(`/v/${PB}/`)) { const who = editorReq(q); if (!who) return route.fallback(); swap.otherBuild++; if (who === 'worker') swap.workerReq++; }
+      if (EDITOR.test(u.pathname)) swap.editorPage = (swap.editorPage || 0) + 1;
       try {
-        const r = await pvFetch(`https://${CMP}${u.pathname}${u.search}`); const body = Buffer.from(r.body, 'base64');
+        const r = await pvFetch(`https://${CMP}/v/${PB}${rel}${u.search}`); const body = Buffer.from(r.body, 'base64');
         swap.served++; swap.bytes += body.length; swap.statuses[r.status] = (swap.statuses[r.status] || 0) + 1;
+        if (r.status >= 400 && swap.errors.length < 20) swap.errors.push(`${r.status} ${rel.slice(0, 80)}`);
         return await route.fulfill({ status: r.status, headers: { ...Object.fromEntries(r.headers.filter(([k]) => !DROP.has(k))), 'cache-control': 'no-store' }, body });
-      } catch (e) { if (swap.errors.length < 20) swap.errors.push(`${u.pathname.slice(0, 80)}: ${String(e?.message || e).slice(0, 100)}`); return route.abort().catch(() => {}); }
+      } catch (e) { if (swap.errors.length < 20) swap.errors.push(`${rel.slice(0, 80)}: ${String(e?.message || e).slice(0, 100)}`); return route.abort().catch(() => {}); }
     });
-    // the editor frame's own write guard from its first script on (fetch / XHR / beacon / WebSocket / DataChannel), compute calls excepted
-    await ctx.addInitScript({ content: `if (/cinemap\\./.test(location.host) && /\\/app\\/procgen\\//.test(location.pathname)) { window.__roAllowEngine = true; (${GUARD.toString()})(); }` });
+    // in the editor frame, before its first script: the debug switch goes into its address (the cache reads location.search when it
+    // installs), and its own write guard (fetch / XHR / beacon / WebSocket / DataChannel; engine compute and asset signing excepted)
+    const ADDQ = JSON.stringify([...need]);
+    await ctx.addInitScript({ content: `if (/cinemap\\./.test(location.host) && /\\/app\\/procgen\\//.test(location.pathname)) { try { const sp = new URLSearchParams(location.search); let ch = false; for (const [k, v] of ${ADDQ}) if (sp.get(k) !== v) { sp.set(k, v); ch = true; } if (ch) history.replaceState(history.state, '', location.pathname + '?' + sp + location.hash); } catch {} window.__roAllowEngine = true; (${GUARD.toString()})(); }` });
     await page.bringToFront(); phase = 1;
     log('preview swap ready', JSON.stringify({ host: CMP, pass: swap.pass, htmlRefs: swap.htmlRefs }));
   }
