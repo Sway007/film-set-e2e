@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Number(cfg.seconds || 25);
+const PROBE_S = Math.max(60, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time
 
 /** Production sign-in (no preview BFF binding): the profile's own session first, else the repo's TAPNOW_USER / TAPNOW_PASS. */
 async function signInProd(page) {
@@ -40,7 +40,8 @@ const PROBE = (seconds) => new Promise((resolve) => {
   const ids = new Map(); const idOf = (k) => { if (!ids.has(k)) ids.set(k, ids.size); return ids.get(k); };
   const dir = () => { const v = sun.position.clone().sub(sun.target.position); return [+(Math.asin(v.y / v.length()) * R).toFixed(1), +(Math.atan2(v.x, -v.z) * R).toFixed(0)]; };
   const cnv = document.createElement('canvas'); cnv.width = 64; cnv.height = 36; const c2 = cnv.getContext('2d', { willReadFrequently: true });
-  const lum = (src) => { try { c2.drawImage(src, 0, 0, 64, 36); const d = c2.getImageData(0, 18, 64, 18).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; return +(s / (d.length / 4)).toFixed(2); } catch { return null; } };
+  let prevPix = null; // per frame: mean brightness of the picture and its mean absolute change from the frame before (0-255)
+  const lum = (src) => { try { c2.drawImage(src, 0, 0, 64, 36); const d = c2.getImageData(0, 0, 64, 36).data; let s = 0, dd = 0; const g = new Float32Array(d.length / 4); for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; s += g[k]; if (prevPix) dd += Math.abs(g[k] - prevPix[k]); } const out = [+(s / g.length).toFixed(2), prevPix ? +(dd / g.length).toFixed(2) : null]; prevPix = g; return out; } catch { return null; } };
   const out = { frames: [], other: 0, wall0: Date.now() };
   let pre = null;
   const ob = scene.onBeforeRender, oa = scene.onAfterRender;
@@ -52,7 +53,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     try {
       if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) {
         const sh = sun.shadow, c = sh.camera;
-        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, texel: amb?.light?.texel ?? null, lum: lum(r.domElement) });
+        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, texel: amb?.light?.texel ?? null, lum: lum(r.domElement) });
       } else out.other++;
     } catch (e) { out.err = String(e); }
     return oa?.apply(this, arguments);
@@ -95,20 +96,36 @@ try {
   result.cmNet = cmNet.slice(-30); result.frames = page.frames().map((f) => { try { const u = new URL(f.url()); return `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 40)}`; } catch { return ''; } }).filter(Boolean).slice(0, 12);
   result.editorFrame = !!ed; if (!ed) { await shot(page, 'no-editor'); throw new Error('editor frame never came up (3D view did not load)'); }
   await sleep(8000); await shot(page, 'popup-open');
+  // read-only guard: moving the camera changes the scene's saved state (ui/save.js keeps the camera pose), so from here on every
+  // write request to a TapNow / CineMap host is aborted and only counted (method + masked path); GET / HEAD / OPTIONS pass
+  const blocked = []; result.blockedWrites = blocked;
+  await ctx.route((u) => /(^|\.)tapnow\.ai$/.test(u.hostname), (route) => { const q = route.request(); const m = q.method(); if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return route.continue(); try { const u = new URL(q.url()); if (blocked.length < 40) blocked.push(`${m} ${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').replace(/[0-9a-f]{20,}/g, ':h').slice(0, 60)}`); } catch {} return route.abort(); });
   // probe + screenshots side by side
   const probe = ed.evaluate(PROBE, PROBE_S);
-  const shotsAt = []; const t0 = Date.now();
-  while (Date.now() - t0 < PROBE_S * 1000 - 500) { const n = shotsAt.length; await page.screenshot({ path: path.join(OUT, `p${String(n).padStart(3, '0')}.png`) }).catch(() => {}); shotsAt.push(Date.now()); await sleep(400); }
-  const P = await probe;
+  // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
+  const box = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const r = f?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
+  const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0;
+  const steps = [['wheel', -250], ['wheel', -250], ['turn', 140], ['wheel', 200], ['turn', -200], ['wheel', -300]];
+  while (Date.now() - t0 < PROBE_S * 1000 - 500) {
+    const n = shotsAt.length; await page.screenshot({ path: path.join(OUT, `p${String(n).padStart(3, '0')}.png`) }).catch(() => {}); shotsAt.push(Date.now());
+    if (box && Date.now() - t0 > nextAct && k < steps.length) {
+      const [kind, v] = steps[k++]; acts.push({ t: Date.now(), kind, v }); await page.mouse.move(box.x, box.y);
+      if (kind === 'wheel') { for (let j = 0; j < 4; j++) { await page.mouse.wheel(0, v / 4); await sleep(60); } }
+      else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
+      nextAct = Date.now() - t0 + 8000;
+    }
+    await sleep(300);
+  }
+  const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
   fs.writeFileSync(path.join(OUT, 'probe.json'), JSON.stringify({ ...P, shotsAt }, null, 1));
   // summary: matrices used, how often the frame's matrix differs from the one before, brightness jumps and what changed with them
   const F = P.frames || [];
   const jumps = [];
   for (let i = 1; i < F.length; i++) {
-    const a = F[i - 1], b = F[i]; const dl = a.lum != null && b.lum != null ? +(b.lum - a.lum).toFixed(2) : null;
-    if (a.m !== b.m || a.size !== b.size || a.mapW !== b.mapW || (dl != null && Math.abs(dl) > 1.5)) jumps.push({ t: b.t, dLum: dl, m: `${a.m}→${b.m}`, size: `${a.size}→${b.size}`, mapW: `${a.mapW}→${b.mapW}`, auto: b.auto, need: b.need, mPre: b.mPre, full: `${a.full}→${b.full}`, skip: `${a.skip}→${b.skip}`, why: b.why, busy: b.busy, d: b.d });
+    const a = F[i - 1], b = F[i]; const dl = b.lum?.[1] ?? null, camMoved = a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 0.01);
+    if (a.m !== b.m || a.size !== b.size || a.mapW !== b.mapW || (dl != null && dl > 2 && !camMoved)) jumps.push({ t: b.t, dLum: dl, camMoved, m: `${a.m}→${b.m}`, size: `${a.size}→${b.size}`, mapW: `${a.mapW}→${b.mapW}`, auto: b.auto, need: b.need, mPre: b.mPre, full: `${a.full}→${b.full}`, skip: `${a.skip}→${b.skip}`, why: b.why, busy: b.busy, d: b.d });
   }
-  result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, lumJumps: jumps.filter((j) => j.dLum != null && Math.abs(j.dLum) > 1.5).length, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 40), err: P.err };
+  result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, stillJumps: jumps.filter((j) => j.dLum != null && j.dLum > 2 && !j.camMoved).length, acts: P.acts, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 60), err: P.err };
   log('PROBE', JSON.stringify(result.probe).slice(0, 4000));
   await shot(page, 'popup-end');
 } catch (e) { result.error = String(e?.message || e).slice(0, 400); log('ERROR', result.error); }
