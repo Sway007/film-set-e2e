@@ -69,6 +69,13 @@ let ctx = null;
 try {
   let page; ({ ctx, page } = await launch('chromium'));
   await signInProd(page);
+  // what the CineMap side answers (status only, no URLs with ids): a Vercel challenge, 401 / 403, or nothing
+  const cmNet = []; ctx.on('response', (r) => { try { const u = new URL(r.url()); if (/cinemap\./.test(u.host) && (r.status() >= 400 || /^\/p\/|editor\.html|\/api\/(me|session|auth)/.test(u.pathname))) cmNet.push(`${r.status()} ${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 60)}`); } catch {} });
+  ctx.on('console', (m) => { try { const u = m.location()?.url || ''; if (/cinemap\./.test(u) && m.type() === 'error') cmNet.push(`console ${m.text().slice(0, 140)}`); } catch {} });
+  // one top-level visit to CineMap first (its own sign-in via TapNow, and Vercel's bot check), as a person who used CineMap before would have
+  const cm = await ctx.newPage(); await cm.goto(`https://${cfg.cinemap || 'cinemap.tapnow.ai'}/?from=tapnow`, { waitUntil: 'domcontentloaded', timeout: 120000 }).catch(() => {}); await sleep(15000);
+  result.cinemapTop = { host: (() => { try { return new URL(cm.url()).host; } catch { return ''; } })(), path: (() => { try { return new URL(cm.url()).pathname.slice(0, 30); } catch { return ''; } })(), title: (await cm.title().catch(() => '')).slice(0, 60) };
+  await shot(cm, 'cinemap-top'); await cm.close();
   await page.goto(`https://${APP}/p/${cfg.canvas}?t=c`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(20000); await dismiss(page);
   result.canvasOpened = /\/p\//.test(page.url());
   // the set's card, found by its node id; panned into the middle (the card's "Enter 3D film set" button opens the popup)
@@ -81,7 +88,11 @@ try {
   await sleep(5000);
   await page.click(`${sel} button:has-text("Enter 3D film set")`, { timeout: 30000 });
   let ed = null;
-  for (let i = 0; i < 90 && !ed; i++) { await sleep(1000); for (const f of page.frames()) { if (!/editor\.html/.test(f.url())) continue; if (await f.evaluate(() => !!window.__workshop?.sun && !!window.__workshop?.ambience).catch(() => false)) { ed = f; break; } } }
+  for (let i = 0; i < 150 && !ed; i++) {
+    await sleep(1000);
+    if (i === 60 || i === 105) { const rb = page.getByRole('button', { name: /^Retry$/ }); if (await rb.count().catch(() => 0)) { log('popup says it could not connect; Retry'); await shot(page, `retry-${i}`); await rb.first().click().catch(() => {}); } }
+    for (const f of page.frames()) { if (!/editor\.html/.test(f.url())) continue; if (await f.evaluate(() => !!window.__workshop?.sun && !!window.__workshop?.ambience).catch(() => false)) { ed = f; break; } } }
+  result.cmNet = cmNet.slice(-30); result.frames = page.frames().map((f) => { try { const u = new URL(f.url()); return `${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 40)}`; } catch { return ''; } }).filter(Boolean).slice(0, 12);
   result.editorFrame = !!ed; if (!ed) { await shot(page, 'no-editor'); throw new Error('editor frame never came up (3D view did not load)'); }
   await sleep(8000); await shot(page, 'popup-open');
   // probe + screenshots side by side
