@@ -20,13 +20,16 @@ async function signInProd(page) {
   await page.goto(`https://${APP}/`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {}); await sleep(5000);
   const needs = async () => /auth-login|\/login/.test(page.url()) || (await page.locator('text=Try Free').count().catch(() => 0)) > 0;
   if (!(await needs())) { result.signIn = 'profile session'; return; }
-  if (!process.env.T_USER || !process.env.T_PASS) throw new Error('not signed in on production and no TAPNOW_USER / TAPNOW_PASS');
-  const tryFree = page.locator('text=Try Free'); if (await tryFree.count().catch(() => 0)) { await tryFree.last().click(); await sleep(4000); }
-  await page.getByPlaceholder(/Email address/i).fill(process.env.T_USER, { timeout: 60000 });
-  await page.getByRole('button', { name: /^Continue$/ }).click();
-  await page.locator('input[type=password]').first().waitFor({ timeout: 60000 });
-  await page.locator('input[type=password]').first().fill(process.env.T_PASS); await page.keyboard.press('Enter'); await sleep(10000);
-  result.signIn = 'repo secrets account';
+  result.secretsSet = !!(process.env.T_USER && process.env.T_PASS);
+  if (process.env.SHADOW_SECRETS_LOGIN === '1' && result.secretsSet) { // off by default: the secrets account may not see the canvas
+    const tryFree = page.locator('text=Try Free'); if (await tryFree.count().catch(() => 0)) { await tryFree.last().click(); await sleep(4000); }
+    await page.getByPlaceholder(/Email address/i).fill(process.env.T_USER, { timeout: 60000 }).catch((e) => log('email field', String(e?.message || e).slice(0, 120)));
+  }
+  // a person signs in by hand in this window (the sign-in stays in the profile); wait up to 15 min, then give up cleanly
+  log('waiting for a manual sign-in in the Chrome window (up to 15 min)'); await shot(page, 'login-wait');
+  for (let i = 0; i < 180 && (await needs()); i++) await sleep(5000);
+  if (await needs()) throw new Error('not signed in after 15 min');
+  await sleep(8000); result.signIn = 'manual (kept in the profile)';
 }
 
 // runs inside the editor frame (editor.html): hooks scene.onBeforeRender / onAfterRender for PROBE_S seconds
@@ -62,8 +65,9 @@ const PROBE = (seconds) => new Promise((resolve) => {
   }, seconds * 1000);
 });
 
+let ctx = null;
 try {
-  const { ctx, page } = await launch('chromium');
+  let page; ({ ctx, page } = await launch('chromium'));
   await signInProd(page);
   await page.goto(`https://${APP}/p/${cfg.canvas}?t=c`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(20000); await dismiss(page);
   result.canvasOpened = /\/p\//.test(page.url());
@@ -96,6 +100,5 @@ try {
   result.probe = { frames: F.length, other: P.other, gpu: P.gpu, perf: P.perf, matrices: (P.mats || []).length, matrixChanges: F.slice(1).filter((f, i) => f.m !== F[i].m).length, sizeChanges: F.slice(1).filter((f, i) => f.size !== F[i].size || f.mapW !== F[i].mapW).length, lumJumps: jumps.filter((j) => j.dLum != null && Math.abs(j.dLum) > 1.5).length, whyEnd: P.whyEnd, sizes: [...new Set(F.map((f) => `${f.size}/${f.mapW}`))], dirs: [...new Set(F.map((f) => f.d.join(',')))].slice(0, 6), autoNeed: [...new Set(F.map((f) => `${f.auto}/${f.need}`))], jumps: jumps.slice(0, 40), err: P.err };
   log('PROBE', JSON.stringify(result.probe).slice(0, 4000));
   await shot(page, 'popup-end');
-  await ctx.close();
 } catch (e) { result.error = String(e?.message || e).slice(0, 400); log('ERROR', result.error); }
-finally { save(); }
+finally { save(); await ctx?.close().catch(() => {}); process.exit(0); } // always end the job (an open browser kept the last run alive)
