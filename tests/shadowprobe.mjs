@@ -94,6 +94,7 @@ const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; con
     return 1; };
 
 let ctx = null;
+process.on('unhandledRejection', (e) => { result.unhandled = String(e?.message || e).slice(0, 200); }); // a late rejection must not end the run before save()
 try {
   let page; ({ ctx, page } = await launch('chromium'));
   await signInProd(page);
@@ -209,7 +210,7 @@ try {
   for (const f of page.frames()) await f.evaluate(GUARD).catch(() => {});
   page.on('framenavigated', (f) => { f.evaluate(GUARD).then(() => f.evaluate(() => { window.__roAllowEngine = false; })).catch(() => {}); });
   // probe + screenshots side by side
-  const probe = ed.evaluate(PROBE, PROBE_S);
+  const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
   const box = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const r = f?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
   const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0;
