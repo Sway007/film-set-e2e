@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Math.max(60, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time
+const PROBE_S = Math.max(110, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 3 interior framings held 16 s each
 const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
 // cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
 // world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
@@ -53,6 +53,29 @@ const PROBE = (seconds) => new Promise((resolve) => {
   let prevPix = null; // per frame: mean brightness of the picture and its mean absolute change from the frame before (0-255)
   const lum = (src) => { try { c2.drawImage(src, 0, 0, 64, 36); const d = c2.getImageData(0, 0, 64, 36).data; let s = 0, dd = 0; const g = new Float32Array(d.length / 4); for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; s += g[k]; if (prevPix) dd += Math.abs(g[k] - prevPix[k]); } const out = [+(s / g.length).toFixed(2), prevPix ? +(dd / g.length).toFixed(2) : null]; prevPix = g; return out; } catch { return null; } };
   const out = { frames: [], other: 0, wall0: Date.now() };
+  // CM-1375 round 2: every shadow-casting light in the scene (not only the sun), per main frame: where it is, how bright, its shadow
+  // matrix (id per light), shadow camera near / far, needsUpdate before the frame and how many times three refit its shadow camera
+  // (= the light's shadow map was drawn) since the last main frame. The first few position / intensity writes that change a value keep
+  // their call stack (file:line of the module that moves the light). Plain reads otherwise; nothing in the scene is changed.
+  const LP = { list: [], ids: new Map(), stacks: [], sm: [], inv: null }; window.__lp = LP;
+  const lname = (l) => { const a = []; let o = l; for (let i = 0; o && i < 5; i++, o = o.parent) a.push(`${o.type}:${(o.name || '').slice(0, 30)}`); return a.join(' < '); };
+  const stk = () => String(new Error().stack || '').split('\n').slice(2, 9).map((x) => x.trim().replace(/https?:\/\/[^/]+\/v\/[0-9a-f]+\//, '/').replace(/https?:\/\/[^/]+\//, '/').slice(0, 140));
+  const track = (l) => {
+    const rec = { l, k: LP.list.length, nm: lname(l), posN: 0, intN: 0, draws: 0, mats: new Map() }; LP.list.push(rec);
+    try { const sc = l.shadow.camera, um = sc.updateMatrixWorld; sc.updateMatrixWorld = function () { rec.draws++; return um.apply(this, arguments); }; } catch {} // three refits the shadow camera once per face it draws (6 for a point light, r182 draws cube faces itself)
+    try { const P = l.position; for (const fn of ['set', 'copy', 'add', 'addScaledVector', 'setFromMatrixPosition']) { const f0 = P[fn]; if (typeof f0 !== 'function') continue; P[fn] = function () { const b = [this.x, this.y, this.z]; const r = f0.apply(this, arguments); if (rec.posN < 4 && (b[0] !== this.x || b[1] !== this.y || b[2] !== this.z) && LP.armed) { rec.posN++; LP.stacks.push({ k: rec.k, what: `position.${fn}`, d: [this.x - b[0], this.y - b[1], this.z - b[2]].map((x) => +x.toFixed(4)), s: stk() }); } return r; }; } } catch {}
+    try { let I = l.intensity; Object.defineProperty(l, 'intensity', { configurable: true, get: () => I, set: (v) => { if (rec.intN < 3 && v !== I && LP.armed) { rec.intN++; LP.stacks.push({ k: rec.k, what: 'intensity', from: +(+I).toFixed(4), to: +(+v).toFixed(4), s: stk() }); } I = v; } }); } catch {}
+    return rec;
+  };
+  const scan = () => { scene.traverse((o) => { if (o.isLight && !LP.ids.has(o)) LP.ids.set(o, o.castShadow || o === sun ? track(o) : null); }); };
+  const inventory = () => { const a = []; scene.traverse((o) => { if (!o.isLight) return; const p = o.getWorldPosition(sun.position.clone()); a.push({ type: o.type, nm: lname(o), cast: !!o.castShadow, vis: o.visible, I: +(+o.intensity).toFixed(3), p: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), dist: o.distance ?? null, map: o.shadow ? o.shadow.mapSize.x : null, au: o.shadow?.autoUpdate ?? null, bias: o.shadow?.bias ?? null, nb: o.shadow?.normalBias ?? null, nf: o.shadow ? [o.shadow.camera.near, o.shadow.camera.far].map((x) => +(+x).toFixed(2)) : null, color: o.color?.getHexString?.() }); }); return a; };
+  scan(); LP.inv = inventory(); LP.armed = true;
+  const rsm = W.renderer?.shadowMap; let smCalls = [];
+  if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); } catch {} return r0.apply(this, arguments); }; }
+  const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null;
+  const lumHi = (src) => { try { l2.drawImage(src, 0, 0, 192, 108); const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; } } const o = lprev ? [+(dd / g.length).toFixed(3), n6] : null; lprev = g; return o; } catch { return null; } };
+  let fN = 0;
+  const lightRows = () => { if (++fN % 60 === 0) scan(); const rows = []; for (const rec of LP.list) { const l = rec.l, sh = l.shadow; if (!l.castShadow && l !== sun) continue; const mk = sh ? sh.matrix.elements.map((x) => x.toFixed(4)).join(',') : ''; if (!rec.mats.has(mk)) rec.mats.set(mk, rec.mats.size); const p = l.getWorldPosition(sun.position.clone()); rows.push([rec.k, +p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4), +(+l.intensity).toFixed(3), rec.mats.get(mk), sh ? +(+sh.camera.near).toFixed(3) : null, sh ? +(+sh.camera.far).toFixed(3) : null, rec.draws, l.visible ? 1 : 0, l.distance != null ? +(+l.distance).toFixed(3) : null, sh ? (sh.autoUpdate ? 1 : 0) + (sh.needsUpdate ? 2 : 0) : null]); rec.draws = 0; } return rows; };
   let pre = null;
   const ob = scene.onBeforeRender, oa = scene.onAfterRender;
   scene.onBeforeRender = function (r, s, cam, rt) {
@@ -63,13 +86,15 @@ const PROBE = (seconds) => new Promise((resolve) => {
     try {
       if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) {
         const sh = sun.shadow, c = sh.camera;
-        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, lb: st?.lastBypass, er: st?.err ? String(st.err).slice(0, 80) : null, texel: amb?.light?.texel ?? null, lum: lum(r.domElement) });
+        out.frames.push({ t: Date.now() - out.wall0, ...pre, m: idOf(key(sh.matrix)), size: sh.mapSize.x, mapW: sh.map?.width ?? sh.map?.texture?.image?.width ?? null, d: dir(), ext: [c.left, c.right, c.top, c.bottom, c.near, c.far].map((x) => +(+x).toFixed(1)), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)), full: st?.full, part: st?.part, frm: st?.frames, skip: st?.skipped, why: st?.lastWhy, lb: st?.lastBypass, er: st?.err ? String(st.err).slice(0, 80) : null, texel: amb?.light?.texel ?? null, lum: lum(r.domElement), lh: lumHi(r.domElement), L: lightRows(), sm: smCalls, pose: LP.pose ?? 0 }); smCalls = [];
       } else out.other++;
     } catch (e) { out.err = String(e); }
     return oa?.apply(this, arguments);
   };
   setTimeout(() => {
     scene.onBeforeRender = ob; scene.onAfterRender = oa;
+    if (rsm && LP.r0) rsm.render = LP.r0; LP.armed = false;
+    out.lights = LP.list.map((r) => ({ k: r.k, nm: r.nm, type: r.l.type, cast: !!r.l.castShadow, mats: r.mats.size })); out.inv0 = LP.inv; out.invEnd = inventory(); out.stacks = LP.stacks.slice(0, 60); out.poses = LP.poses ?? [];
     out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
     out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
     out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
@@ -78,6 +103,21 @@ const PROBE = (seconds) => new Promise((resolve) => {
     resolve(out);
   }, seconds * 1000);
 });
+
+// CM-1375 round 2: point the camera at the floor under the brightest shadow-casting light that is not the sun (the interior lamp), and
+// hold still: a few framings (n = 1..3). Camera only (the editor's own MapControls); every write is blocked from the probe on.
+const POSE = (n) => {
+  const W = window.__workshop, LP = window.__lp, sun = W?.sun; if (!W || !LP) return { err: 'no probe' };
+  const c = LP.list.filter((r) => r.l !== sun && r.l.castShadow && r.l.visible).sort((a, b) => b.l.intensity - a.l.intensity)[0];
+  if (!c) return { err: 'no shadow-casting light besides the sun' };
+  const p = c.l.getWorldPosition(sun.position.clone());
+  let fy = null; try { fy = W.solidTopAt?.(p.x, p.z, p.y - 0.05); } catch {} if (!Number.isFinite(fy)) fy = p.y - 3;
+  const off = [[3.2, 3.6, 3.2], [-2.6, 1.7, 1.4], [0.6, Math.max(2.5, (p.y - fy) * 0.85), 0.6]][(n - 1) % 3];
+  const tx = n === 2 ? p.x + 1.2 : p.x, tz = n === 2 ? p.z - 0.6 : p.z;
+  W.camera.position.set(p.x + off[0], fy + off[1], p.z + off[2]); W.controls.target.set(tx, fy, tz); W.controls.update?.();
+  LP.pose = n; const r = { n, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  (LP.poses ||= []).push(r); return r;
+};
 
 const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; const note = (m, u) => { try { const x = new URL(u, location.href); window.__roGuard.push(`${m} ${x.host}`); } catch {} };
     // __roAllowEngine (editor frames of a preview swap, before the probe only): same-host /api/engine/* compute calls pass
@@ -227,7 +267,7 @@ try {
   const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
   const box = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const r = f?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
-  const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0;
+  const acts = []; const shotsAt = []; const t0 = Date.now(); let nextAct = 8000, k = 0, poseN = 0; const POSE_AT = 58000, POSE_HOLD = 16000;
   const steps = [['wheel', -250], ['wheel', -250], ['turn', 140], ['wheel', 200], ['turn', -200], ['wheel', -300]];
   while (Date.now() - t0 < PROBE_S * 1000 - 500) {
     const n = shotsAt.length; await page.screenshot({ path: path.join(OUT, `p${String(n).padStart(3, '0')}.png`) }).catch(() => {}); shotsAt.push(Date.now());
@@ -237,6 +277,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
+    if (k >= steps.length && poseN < 3 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN }); }
     await sleep(300);
   }
   const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
@@ -256,6 +297,18 @@ try {
   for (const f of page.frames()) { const g = await f.evaluate(() => window.__roGuard || []).catch(() => []); blocked.inPage.push(...g);
     const w = await f.evaluate(() => window.__roWs || null).catch(() => null); if (w) { blocked.wsDropped += w.ws; blocked.dcDropped += w.dc; for (const [h, n] of Object.entries(w.hosts)) blocked.wsHosts[h] = (blocked.wsHosts[h] || 0) + n; } }
   blocked.inPage = blocked.inPage.slice(0, 60); log('BLOCKED WRITES', JSON.stringify({ byHost: blocked.byHost, inPage: blocked.inPage.length, ws: blocked.wsDropped, dc: blocked.dcDropped, wsHosts: blocked.wsHosts, wsRouted: blocked.wsRouted, wsRoutedHosts: blocked.wsRoutedHosts }));
+  // per shadow-casting light, per framing (0 = the opening part with the camera moves, 1..3 = interior framings), on frames where the
+  // camera did not move: how often its position / intensity / shadow matrix changed from the frame before, and how many frames drew its map
+  const LS = {};
+  for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; if (!a.L || !b.L) continue; const still = !a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 0.001);
+    for (const r of b.L) { const q = a.L.find((x) => x[0] === r[0]); if (!q) continue; const key = `${r[0]}@${b.pose}`; const s = (LS[key] ||= { frames: 0, still: 0, pos: 0, maxStep: 0, int: 0, mat: 0, drawn: 0, nf: 0, lhStill: [], n6Still: [] });
+      s.frames++; if (r[8] > 0) s.drawn++; if (!still) continue; s.still++;
+      const dp = Math.hypot(r[1] - q[1], r[2] - q[2], r[3] - q[3]); if (dp > 1e-4) s.pos++; s.maxStep = Math.max(s.maxStep, +dp.toFixed(4)); if (r[4] !== q[4]) s.int++; if (r[5] !== q[5]) s.mat++; if (r[6] !== q[6] || r[7] !== q[7]) s.nf++; } }
+  const med = (a) => { const x = [...a].sort((p, q) => p - q); return x.length ? x[x.length >> 1] : null; };
+  const lhPose = {}; for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; if (!b.lh) continue; const still = !a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 0.001); if (!still) continue; (lhPose[b.pose] ||= []).push(b.lh); }
+  result.lights = { list: P.lights, inv0: P.inv0, invEnd: P.invEnd, perPose: LS, stacks: P.stacks, poses: P.poses, lumStill: Object.fromEntries(Object.entries(lhPose).map(([k, v]) => [k, { n: v.length, medDiff: med(v.map((x) => x[0])), medN6: med(v.map((x) => x[1])), p90N6: (() => { const x = v.map((y) => y[1]).sort((p, q) => p - q); return x[Math.floor(x.length * 0.9)] ?? null; })() }])),
+    smCalls: (() => { const c = {}; for (const f of F) for (const x of f.sm || []) c[x] = (c[x] || 0) + 1; return c; })() };
+  log('LIGHTS', JSON.stringify({ list: P.lights, perPose: LS, lumStill: result.lights.lumStill, smCalls: result.lights.smCalls, poses: P.poses }).slice(0, 6000));
   log('PROBE', JSON.stringify(result.probe).slice(0, 4000));
   await shot(page, 'popup-end');
 } catch (e) { result.error = String(e?.message || e).slice(0, 400); log('ERROR', result.error); }
