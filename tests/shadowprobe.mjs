@@ -102,6 +102,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
     out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
     out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
+    try { const pm = window.__perf?.mods || {}, w = pm.wgpu?.stats; out.env = { dpr: devicePixelRatio, pr: W.renderer?.getPixelRatio?.(), css: [innerWidth, innerHeight], buf: [W.renderer?.domElement?.width, W.renderer?.domElement?.height], wgpu: w ? { state: w.state, reason: w.reason, objects: w.objects, meshes: w.meshes, lit: w.lit ? { frames: w.lit.frames, why: w.lit.why, fallback: w.lit.fallback } : null } : 'absent', nodeIdle: window.__nodeIdle ? { sleeps: window.__nodeIdle.sleeps, why: window.__nodeIdle.whyCount } : null, lod: pm.lod?.stats ? { transitions: pm.lod.stats.transitions } : null, shadowMapType: W.renderer?.shadowMap?.type }; } catch (e) { out.env = { err: String(e).slice(0, 120) }; }
     out.loc = { build: (location.pathname.match(/\/v\/([0-9a-f]{6,40})\//) || [])[1] || null, debug: /[?&]perf\.shadow\.debug=1\b/.test(location.search) };
     out.mats = [...ids.keys()].map((k, i) => ({ i, m: k.split(',').map(Number) }));
     resolve(out);
@@ -122,7 +123,7 @@ const POSE = (n) => {
   // sideways 1.5 m over 8 s (1-2 cm a frame, like a careful orbit), then still
   const cams = [[0.8, h, 1.6, -0.6, -1.8], [-0.9, h, -1.4, 0.7, 1.8], [0.8, h, 1.6, -0.6, -1.8], [0.8, h, 1.6, -0.6, -1.8]], q = cams[(n - 1) % 4];
   W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.();
-  if (n === 4) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
+  if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
   LP.pose = n; const r = { n, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
@@ -145,7 +146,9 @@ const GUARD = () => { if (window.__roGuard) return 0; window.__roGuard = []; con
 let ctx = null;
 process.on('unhandledRejection', (e) => { result.unhandled = String(e?.message || e).slice(0, 200); }); // a late rejection must not end the run before save()
 try {
-  let page; ({ ctx, page } = await launch('chromium'));
+  // chrome_args input 'dsf=2': a Retina-like device scale factor (the person's MacBook), the rest are Chrome flags
+  const CA = (process.env.CHROME_ARGS || '').split(/\s+/).filter(Boolean), DSF = Number((CA.find((a) => /^dsf=\d/.test(a)) || '').slice(4)) || 0;
+  let page; ({ ctx, page } = await launch('chromium', { dsf: DSF, args: CA.filter((a) => !/^dsf=/.test(a)) })); result.dsf = DSF;
   await signInProd(page);
   // what the CineMap side answers (status only, no URLs with ids): a Vercel challenge, 401 / 403, or nothing
   const cmNet = []; ctx.on('response', (r) => { try { const u = new URL(r.url()); if (/cinemap\./.test(u.host) && (r.status() >= 400 || /^\/p\/|editor\.html|\/api\/(me|session|auth)/.test(u.pathname))) cmNet.push(`${r.status()} ${u.host}${u.pathname.replace(/[0-9a-f-]{36}/g, ':id').slice(0, 60)}`); } catch {} });
@@ -288,7 +291,9 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 4 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN }); }
+    if (k >= steps.length && poseN < 4 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
+      // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
+      if (poseN === 4 && box) { await sleep(1500); await page.mouse.move(box.x, box.y); await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 40; j++) { await page.mouse.move(box.x + j * 3, box.y + Math.sin(j / 6) * 4); await sleep(150); } await page.mouse.up({ button: 'right' }); acts.push({ t: Date.now(), kind: 'orbit-end', v: 4 }); } }
     if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }

@@ -19,7 +19,7 @@ export function save() {
 }
 
 /** Opens the browser: Chrome with the Mac's GPU (or WebKit, Safari's engine), headed so the GPU is really used. */
-export async function launch(browserName = process.env.BROWSER || 'chromium', { args = [] } = {}) {
+export async function launch(browserName = process.env.BROWSER || 'chromium', { args = [], dsf = 0 } = {}) {
   const channel = browserName === 'chromium' ? process.env.CHROME_CHANNEL || '' : '';
   // an installed Chrome gets its own profile (it would upgrade Playwright Chromium's profile, which then refuses to open), seeded with
   // the Chromium profile's cookies: the Vercel sign-in of the CineMap preview and the TapNow session live there
@@ -27,7 +27,7 @@ export async function launch(browserName = process.env.BROWSER || 'chromium', { 
   let seed = [];
   if (channel) { try { const c0 = await chromium.launchPersistentContext(path.join(os.homedir(), '.film-set-e2e', 'profile-chromium'), { headless: true }); seed = await c0.cookies(); await c0.close(); } catch (e) { console.log('cookie seed failed', String(e?.message || e).slice(0, 200)); } }
   const headless = process.env.HEADLESS === '1';
-  const opts = { viewport: { width: 1600, height: 1000 }, headless, recordVideo: { dir: OUT, size: { width: 1600, height: 1000 } }, ...(process.env.SW_BLOCK === '1' ? { serviceWorkers: 'block' } : {}) }; // SW_BLOCK: every request reaches context.route (a service worker could answer from its cache)
+  const opts = { viewport: { width: 1600, height: 1000 }, ...(dsf > 0 ? { deviceScaleFactor: dsf } : {}), headless, recordVideo: { dir: OUT, size: { width: 1600, height: 1000 } }, ...(process.env.SW_BLOCK === '1' ? { serviceWorkers: 'block' } : {}) }; // SW_BLOCK: every request reaches context.route (a service worker could answer from its cache)
   const ctx = browserName === 'webkit'
     ? await webkit.launchPersistentContext(dir, opts)
     : await chromium.launchPersistentContext(dir, { ...opts, channel: channel || undefined, args: ['--enable-gpu-rasterization', '--ignore-gpu-blocklist', ...args] });
