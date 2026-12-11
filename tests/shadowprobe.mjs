@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Math.max(150, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
+const PROBE_S = Math.max(100, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
 const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
 // cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
 // world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
@@ -122,6 +122,8 @@ const PROBE = (seconds) => new Promise((resolve) => {
       if (o.freeze) { const f = o.freeze, c = sun.shadow.camera; if (!f.p) { f.p = sun.position.clone(); f.t = sun.target.position.clone(); f.e = [c.left, c.right, c.top, c.bottom, c.near, c.far]; f.b = [sun.shadow.bias, sun.shadow.normalBias, sun.shadow.radius]; }
         sun.position.copy(f.p); sun.target.position.copy(f.t); [c.left, c.right, c.top, c.bottom, c.near, c.far] = f.e; c.updateProjectionMatrix(); [sun.shadow.bias, sun.shadow.normalBias, sun.shadow.radius] = f.b; sun.updateMatrixWorld(); sun.target.updateMatrixWorld(); }
       if (o.full) r.shadowMap.needsUpdate = true;
+      if (o.rec && LP.cyc) { (LP.rec ||= [])[LP.cyc.idx % LP.cyc.N] = [sun.position.toArray(), sun.target.position.toArray()]; }
+      if (o.replay && LP.cyc && LP.rec) { const q = LP.rec[LP.cyc.idx % LP.cyc.N]; if (q) { sun.position.fromArray(q[0]); sun.target.position.fromArray(q[1]); sun.updateMatrixWorld(); sun.target.updateMatrixWorld(); r.shadowMap.needsUpdate = true; } }
       if (o.sunOff) { if (LP.sunI0 == null) LP.sunI0 = sun.intensity; sun.intensity = 0; }
       if (o.mapX && !o.mapDone) { o.mapDone = 1; const sh = sun.shadow; LP.mapPrev = sh.mapSize.x; const n2 = Math.min(r.capabilities?.maxTextureSize || 8192, LP.mapPrev * o.mapX); sh.mapSize.set(n2, n2); if (sh.map) { sh.map.depthTexture?.dispose?.(); sh.map.depthTexture = null; sh.map.dispose(); sh.map = null; } r.shadowMap.needsUpdate = true; }
       if (o.sunBias) { sun.shadow.bias *= o.sunBias[0]; sun.shadow.normalBias *= o.sunBias[1]; } } } catch {}
@@ -201,22 +203,31 @@ const POSE = (n) => {
     const setCam = (P0, T0) => { W.camera.position.copy(P0); W.controls.target.copy(T0); W.controls.update?.(); W.camera.lookAt(T0); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
     if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; }
     if (LP.sunI0 != null) { sun.intensity = LP.sunI0; LP.sunI0 = null; }
-    // round 7: 1 = still (baseline), 2 = as is, 3 = sun window frozen, 4 = maps redrawn every frame, 5 = sun bias x3 / normalBias x2,
-    // 6 = sun map edge x2, 7 = sun off (are the lit patches the sun / moon?), 8 = lamp bias, 9 = frameHooks that render skipped, 10 = as is again
-    LP.ovr = n === 3 ? { freeze: {} } : n === 4 ? { full: 1 } : n === 5 ? { sunBias: [3, 2] } : n === 6 ? { mapX: 2 } : n === 7 ? { sunOff: 1 } : n === 8 ? { ptBias: [-0.004, 0.05] } : n === 9 ? { noOther: 1 } : null;
-    const hiN = { 1: 2, 2: 4, 3: 2, 6: 2, 7: 2, 10: 2 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
+    // round 8 (round 7: a cycle later at the same view the picture is identical, so the pattern is a function of the view): 1 = still,
+    // 2 = drag as is (the sun's position / target recorded per frame of the cycle), 3 = camera still, the sun replayed from 2 (does the sun
+    // window moving alone change the floor?), 4 = 3 with every caster around the corridor drawn double-sided into the shadow map,
+    // 5 = drag with double-sided casters, 6 = still with double-sided casters
+    if (LP.dsUndo) { for (const [m, v] of LP.dsUndo) m.shadowSide = v; LP.dsUndo = null; }
+    LP.ovr = n === 2 ? { rec: 1 } : n === 3 ? { replay: 1 } : n === 4 ? { replay: 1, ds: 1 } : n === 5 || n === 6 ? { ds: 1 } : null;
+    if (LP.ovr?.ds && room) { const B = room.box, und = []; W.scene.traverse((o) => { if (!o.isMesh || !o.castShadow) return; const g = o.geometry; if (!g?.boundingBox) g?.computeBoundingBox?.(); const b = g?.boundingBox; if (!b) return; const v = new THREE_V(); v.copy(b.min).add(b.max).multiplyScalar(0.5).applyMatrix4(o.matrixWorld);
+      if (v.x < B[0] - 1 || v.x > B[3] + 1 || v.z < B[2] - 1 || v.z > B[5] + 1) return; for (const m of [].concat(o.material)) if (m && !und.some((u) => u[0] === m)) { und.push([m, m.shadowSide]); m.shadowSide = 2; } }); LP.dsUndo = und; W.renderer.shadowMap.needsUpdate = true; }
+    let casters = null; if (n === 1 && room) { const B = room.box; casters = LP.casters = []; W.scene.traverseVisible((o) => { if (!o.isMesh) return; const g = o.geometry; if (!g?.boundingBox) g?.computeBoundingBox?.(); const b = g?.boundingBox; if (!b) return; const v = new THREE_V(), q = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
+      for (let k = 0; k < 8; k++) { v.set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(o.matrixWorld); q[0] = Math.min(q[0], v.x); q[1] = Math.min(q[1], v.y); q[2] = Math.min(q[2], v.z); q[3] = Math.max(q[3], v.x); q[4] = Math.max(q[4], v.y); q[5] = Math.max(q[5], v.z); }
+      if (q[3] < B[0] - 0.5 || q[0] > B[3] + 0.5 || q[5] < B[2] || q[2] > B[5] || Math.max(q[3] - q[0], q[5] - q[2]) < 1.5) return; const m = [].concat(o.material)[0];
+      if (casters.length < 30) casters.push({ box: q.map((x) => +x.toFixed(2)), cast: !!o.castShadow, recv: !!o.receiveShadow, geo: g.type, idx: !!g.index, tri: g.index ? g.index.count / 3 : (g.attributes?.position?.count ?? 0) / 3, side: m?.side, ss: m?.shadowSide ?? null, tr: !!m?.transparent, op: m?.opacity, cw: m?.colorWrite, mt: m?.type, inst: !!o.isInstancedMesh, ud: Object.keys(o.userData || {}).slice(0, 8) }); }); }
+    const hiN = { 1: 2, 2: 2, 5: 4, 6: 2 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
     let put3;
     put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; };
     put3(0, 0);
     setTimeout(() => { const N = 90, CY = 4; LP.cyc = { on: true, n, N, idx: 0, g: [], cp: [], d: [], miss: 0 }; let f = 0;
-      const step = () => { const k = (f % N) / N; if (n === 1) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
+      const step = () => { const k = (f % N) / N; if (n === 1 || n === 3 || n === 4 || n === 6) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
         if (f < N * CY) LP.anim = requestAnimationFrame(step); else { LP.anim = 0; setTimeout(() => { if (LP.cyc) LP.cyc.on = false; }, 100); } };
       LP.anim = requestAnimationFrame(step); }, 2500);
     LP.prevSnap = snap;
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
-  LP.pose = n; const r = { n, prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  LP.pose = n; const r = { n, casters: n === 1 ? LP.casters ?? null : null, prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
 
@@ -431,7 +442,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 10 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
+    if (k >= steps.length && poseN < 6 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
       // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
       // round 4: 3 = like a person: the cursor on the corridor for 1.5 s (hover may cut the room open), a screenshot, then a right-drag orbit of
       // ~8 s with the cursor over the corridor (small steps every ~33 ms), a screenshot mid-drag
