@@ -377,6 +377,13 @@ try {
     try { const D = window.__director; r.director = D ? { keys: Object.keys(D).slice(0, 25), T: D.shoot?.T ?? null, cuts: D.shoot?.cuts?.length ?? null } : null; } catch {}
     r.globals = Object.keys(window).filter((k) => /^__(mc|multi|shoot|director|interior|stage|block|crowd|film)/i.test(k));
     return r; };
+  // round 5: the canvas's playback row only shows when the viewer says it has cameras. The viewer says playback.state once at load (cams 0
+  // here: the director's film, 5.0 s / 1 cut, comes later and nothing re-sends). Ask again the way the canvas does (playback.query), then
+  // what Sway did in his recording: seek to 0.4 s, Free view. Messages to the viewer frame only (postMessage inside the browser).
+  const post = (type, payload) => page.evaluate(([ty, pl]) => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap\.[^/]+\/p\//.test(x.src)); if (!f) return 'no frame'; const u = new URL(f.src), id = decodeURIComponent(u.pathname.split('/p/')[1] || '').split('/')[0]; f.contentWindow.postMessage({ ns: 'cinemap.node.v1', type: ty, scene_id: id, payload: pl }, u.origin); return 'ok'; }, [type, payload]).catch((e) => String(e).slice(0, 80));
+  result.pbPost = [await post('playback.query', {})]; await sleep(3000);
+  result.pbPost.push(await post('playback.seek', { t: 0.4 })); await sleep(2500); result.pbPost.push(await post('playback.view', { view: 'free' })); await sleep(4000);
+  await shot(page, 'pb-seek'); log('PBPOST', JSON.stringify(result.pbPost));
   result.pb0 = await page.evaluate(() => window.__pbMsgs || null).catch(() => null); log('PB0', JSON.stringify(result.pb0).slice(0, 1500));
   result.diag0 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG0', JSON.stringify(result.diag0).slice(0, 1500));
   const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
