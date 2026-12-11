@@ -141,7 +141,7 @@ const POSE = (n) => {
   const put = (ang, rr) => { W.camera.position.set(C.x + Math.sin(ang) * rr, C.y + HGT * (rr / RAD0), C.z + Math.cos(ang) * rr); W.controls.target.set(C.x, C.y, C.z); W.controls.update?.(); W.camera.lookAt(C.x, C.y, C.z); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
   const run = (ms, f) => { const t0 = performance.now(); const step = () => { const k = Math.min(1, (performance.now() - t0) / ms); f(k); LP.anim = k < 1 ? requestAnimationFrame(step) : 0; }; LP.anim = requestAnimationFrame(step); };
   if (n >= 2) {
-    if (n === 2) { put(0, RAD0); run(11000, (k) => put(k * 2 * Math.PI, RAD0)); }
+    if (n === 2) { put(0, RAD0); run(11000, (k) => put((Math.floor(k * 220) / 220) * 2 * Math.PI, RAD0)); } // stop-and-go: a 1.6° step about every 3 frames, so frames right after a step show what the shadows do with the camera standing still
     else if (n === 3) put(0, RAD0);
     else { put(0, RAD0); run(8000, (k) => put(0, RAD0 * (1 - 0.5 * Math.sin(Math.PI * k)))); }
   } else { W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.(); }
