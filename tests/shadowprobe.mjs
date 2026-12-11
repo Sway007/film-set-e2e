@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Math.max(125, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
+const PROBE_S = Math.max(80, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
 const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
 // cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
 // world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
@@ -204,15 +204,21 @@ const POSE = (n) => {
     const setCam = (P0, T0) => { W.camera.position.copy(P0); W.controls.target.copy(T0); W.controls.update?.(); W.camera.lookAt(T0); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
     if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; }
     if (LP.sunI0 != null) { sun.intensity = LP.sunI0; LP.sunI0 = null; }
-    // round 10 (round 9: still frames are clean; only while the view moves the lit floor turns blocky, and the lamp, its bias, the sun and the
-    // screen-space AO do not change that): every pose = 2.5 s still, then the frame-locked drag; a crop still and two mid-drag.
-    // 1 = as is, 2 = both shadow lights off, 3 = perf.shadow off, 4 = perf.objcull off, 5 = perf.lod off, 6 = perf.cull off, 7 = perf.instcull off, 8 = perf.micro off
-    if (LP.ptI0) { for (const [l, v] of LP.ptI0) l.intensity = v; LP.ptI0 = null; }
-    if (LP.perfOff) { try { window.__perf?.set?.(LP.perfOff, true); } catch {} LP.perfOff = null; }
-    const PK = { 3: 'shadow', 4: 'objcull', 5: 'lod', 6: 'cull', 7: 'instcull', 8: 'micro' }[n];
-    if (PK) { try { LP.perfFlag = window.__perf?.flags?.[PK]; window.__perf?.set?.(PK, false); LP.perfOff = PK; } catch (e) { LP.perfErr = String(e).slice(0, 80); } }
-    LP.ovr = n === 2 ? { lampOff: 1, sunOff: 1 } : null;
-    if (LP.ovr?.lampOff) { LP.ptI0 = []; for (const rec of LP.list) if (rec.l.isPointLight && rec.l.castShadow) { LP.ptI0.push([rec.l, rec.l.intensity]); rec.l.intensity = 0; } }
+    // round 11 (round 10: with both shadow lights off the floor still shows the same lit patches, and no perf layer changes it): the corridor's
+    // floor slab (top at y = 0) lies in the same plane as the ground tiles (y = 0), so the two depth-fight. 1 = as is, 2 = ground tiles hidden,
+    // 3 = the corridor floor raised 1 cm, 4 = ground materials pushed back in depth (polygonOffset 1 / 4). Still crop, then two mid-drag.
+    if (LP.gUndo) { for (const f of LP.gUndo) f(); LP.gUndo = null; }
+    const und = []; let fl = null;
+    W.scene.traverse((o) => { if (!o.isMesh || !o.geometry) return; const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox(); const b = g.boundingBox; if (!b) return; const v = new THREE_V(), q = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
+      for (let k = 0; k < 8; k++) { v.set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(o.matrixWorld); q[0] = Math.min(q[0], v.x); q[1] = Math.min(q[1], v.y); q[2] = Math.min(q[2], v.z); q[3] = Math.max(q[3], v.x); q[4] = Math.max(q[4], v.y); q[5] = Math.max(q[5], v.z); }
+      if (!fl && q[4] - q[1] < 0.2 && Math.abs(q[4] - fy) < 0.01 && Math.max(q[3] - q[0], q[5] - q[2]) > 8 && Math.max(q[3] - q[0], q[5] - q[2]) < 60 && !o.userData?.ground) { let k = null, own = o; for (let i = 0; own && i < 8 && !k; i++, own = own.parent) k = own.userData?.obj?.kind ?? own.userData?.kind ?? null; fl = { o, q: q.map((x) => +x.toFixed(3)), kind: k, mat: [].concat(o.material)[0]?.type, pos: o.position.toArray().map((x) => +x.toFixed(3)), par: o.parent?.type }; }
+      if (o.userData?.ground) und.push(o); });
+    LP.floorInfo = fl ? { q: fl.q, kind: fl.kind, mat: fl.mat, pos: fl.pos, par: fl.par } : null; LP.nGround = und.length;
+    const gu = [];
+    if (n === 2) for (const o of und) { const v0 = o.visible; o.visible = false; gu.push(() => { o.visible = v0; }); }
+    if (n === 3 && fl) { const o = fl.o; o.position.y += 0.01; o.updateMatrixWorld(true); gu.push(() => { o.position.y -= 0.01; o.updateMatrixWorld(true); }); }
+    if (n === 4) for (const o of und) for (const m of [].concat(o.material)) { if (!m) continue; const s0 = [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits]; m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 4; gu.push(() => { [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits] = s0; }); }
+    LP.gUndo = gu; LP.ovr = null;
     setTimeout(() => { LP.hiReq = 1; }, 1800); setTimeout(() => { LP.hiReq = 2; }, 3700);
     let casters = null; LP.ambGet = (() => { try { const g = W.ambience?.get?.() || {}; return { ao: g.ao, aoMode: g.aoMode, wallAO: g.wallAO, contact: g.contact, shadow: g.shadow, shadowRate: g.shadowRate, night: g.night }; } catch (e) { return String(e).slice(0, 60); } })();
     const hiN = 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
@@ -227,7 +233,7 @@ const POSE = (n) => {
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
-  LP.pose = n; const r = { n, perfOff: LP.perfOff ?? null, perfFlag: LP.perfFlag ?? null, perfErr: LP.perfErr ?? null, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  LP.pose = n; const r = { n, floor: LP.floorInfo ?? null, nGround: LP.nGround ?? null, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
 
@@ -442,7 +448,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 8 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
+    if (k >= steps.length && poseN < 4 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
       // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
       // round 4: 3 = like a person: the cursor on the corridor for 1.5 s (hover may cut the room open), a screenshot, then a right-drag orbit of
       // ~8 s with the cursor over the corridor (small steps every ~33 ms), a screenshot mid-drag
