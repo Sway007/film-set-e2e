@@ -87,16 +87,20 @@ const PROBE = (seconds) => new Promise((resolve) => {
   const _v = sun.position.clone(); let occ = null;
   const occSig = (pl) => { const lp = pl.getWorldPosition(sun.position.clone()), R = (pl.distance || 12) + 1; let n = 0, ni = 0, h = 0, hv = 0; scene.traverseVisible((o) => { if (!(o.isMesh && o.castShadow)) return; _v.setFromMatrixPosition(o.matrixWorld); const r = o.geometry?.boundingSphere?.radius ?? 0; if (_v.distanceTo(lp) > R + r * Math.max(o.scale.x, o.scale.y, o.scale.z) && !o.isInstancedMesh) return; n++; if (o.isInstancedMesh) { ni += o.count; hv += o.count * 7.31; } h += _v.x * 1.13 + _v.y * 2.71 + _v.z * 3.97 + n * 0.017; }); return [n, ni, +h.toFixed(3), +hv.toFixed(2)]; };
   if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); if (sc === scene && rsm.needsUpdate && !occ) { const pl = lights.find((l) => l.isPointLight); if (pl) occ = occSig(pl); } } catch {} return r0.apply(this, arguments); }; }
-  const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null;
+  const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null, lprev2 = null;
   const lumHi = (src) => { try { const sw = src.width || 192, sh = src.height || 108; l2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 192, 108); // the middle quarter of the canvas (the corridor is framed there)
- const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; } } const o = lprev ? [+(dd / g.length).toFixed(3), n6] : null; lprev = g; LP.gray = g; return o; } catch { return null; } };
+ const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0, d2 = 0, n16 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; if (lprev2) { const y = Math.abs(g[k] - 2 * lprev[k] + lprev2[k]); d2 += y; if (y > 16) n16++; } } } const o = lprev ? [+(dd / g.length).toFixed(3), n6, lprev2 ? +(d2 / g.length).toFixed(3) : null, n16] : null; lprev2 = lprev; lprev = g; LP.gray = g; return o; } catch { return null; } };
   let fN = 0;
   const lightRows = () => { if (++fN % 60 === 0) scan(); const rows = []; for (const rec of LP.list) { const l = rec.l, sh = l.shadow; if (!l.castShadow && l !== sun) continue; const mk = sh ? sh.matrix.elements.map((x) => x.toFixed(4)).join(',') : ''; if (!rec.mats.has(mk)) rec.mats.set(mk, rec.mats.size); const p = l.getWorldPosition(sun.position.clone()); rows.push([rec.k, +p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4), +(+l.intensity).toFixed(3), rec.mats.get(mk), sh ? +(+sh.camera.near).toFixed(3) : null, sh ? +(+sh.camera.far).toFixed(3) : null, rec.draws, l.visible ? 1 : 0, l.distance != null ? +(+l.distance).toFixed(3) : null, sh ? (sh.autoUpdate ? 1 : 0) + (sh.needsUpdate ? 2 : 0) : null]); rec.draws = 0; } return rows; };
   let pre = null;
   const ob = scene.onBeforeRender, oa = scene.onAfterRender;
   scene.onBeforeRender = function (r, s, cam, rt) {
     try { if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) { const sm = r.shadowMap; pre = { auto: sm.autoUpdate, need: sm.needsUpdate, mPre: idOf(key(sun.shadow.matrix)), busy: !!amb?.busy, film: !!amb?.film }; } } catch {}
-    return ob?.apply(this, arguments);
+    const ret = ob?.apply(this, arguments);
+    // CM-1375 round 3 experiment: PCF filter radius forced for a framing (0 = the 5 rotated samples all land on one spot, so the per-pixel
+    // screen-space rotation has no effect); set after the whole chain (the light layer refits the sun's radius every frame before this)
+    try { const o = LP.ovr; if (o && cam === W.camera) { if (o.sun != null) sun.shadow.radius = o.sun; if (o.pt != null) for (const rec of LP.list) if (rec.l.isPointLight) rec.l.shadow.radius = o.pt; } } catch {}
+    return ret;
   };
   scene.onAfterRender = function (r, s, cam, rt) {
     try {
@@ -138,14 +142,12 @@ const POSE = (n) => {
   // CM-1375 round 3 (Sway's recording: Free view from outside and above, looking into the roofless corridor; the floor shadows jump only
   // while the view moves). 2 = a full orbit around the corridor over 11 s, 3 = still at the start of that orbit, 4 = dolly in to half the
   // distance and back over 8 s, then still. Camera only, driven per frame from requestAnimationFrame (the same path a drag takes per frame).
-  const C = { x: p.x, y: fy, z: p.z + 6 }, RAD0 = 13, HGT = 15;
-  const put = (ang, rr) => { W.camera.position.set(C.x + Math.sin(ang) * rr, C.y + HGT * (rr / RAD0), C.z + Math.cos(ang) * rr); W.controls.target.set(C.x, C.y, C.z); W.controls.update?.(); W.camera.lookAt(C.x, C.y, C.z); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
+  const C = { x: p.x, y: fy, z: p.z + 3 }, RAD0 = 16, HGT = 10;
+  const put = (ang, rr) => { W.camera.position.set(C.x + Math.sin(ang) * rr, C.y + HGT, C.z + Math.cos(ang) * rr); W.controls.target.set(C.x, C.y, C.z); W.controls.update?.(); W.camera.lookAt(C.x, C.y, C.z); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
   const run = (ms, f) => { const t0 = performance.now(); const step = () => { const k = Math.min(1, (performance.now() - t0) / ms); f(k); LP.anim = k < 1 ? requestAnimationFrame(step) : 0; }; LP.anim = requestAnimationFrame(step); };
-  if (n >= 2) {
-    if (n === 2) { put(0, RAD0); run(11000, (k) => put((Math.floor(k * 220) / 220) * 2 * Math.PI, RAD0)); } // stop-and-go: a 1.6° step about every 3 frames, so frames right after a step show what the shadows do with the camera standing still
-    else if (n === 3) put(0, RAD0);
-    else { put(0, RAD0); run(8000, (k) => put(0, RAD0 * (1 - 0.5 * Math.sin(Math.PI * k)))); }
-  } else { W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.(); }
+  // 2 / 3 / 4: the same continuous sway (±20° around the corridor's axis, two periods over 10 s, then still); 3 and 4 with the PCF filter
+  // radius forced to 0 (3: the sun / window light; 4: the sun and the lamp). Same camera path each time, so the per-frame numbers compare.
+  if (n >= 2) { LP.ovr = n === 3 ? { sun: 0 } : n === 4 ? { sun: 0, pt: 0 } : null; put(0, RAD0); run(10000, (k) => put(0.35 * Math.sin(2 * Math.PI * 2 * k), RAD0)); } else { W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.(); }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
   LP.pose = n; const r = { n, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
@@ -357,10 +359,10 @@ try {
   const lastOf = (n) => [...F].reverse().find((f) => f.pose === n); result.lights.aState = [1, 3].map((n) => { const f = lastOf(n); return f ? { pose: n, m: f.m, ext: f.ext, texel: f.texel, cam: f.cam } : null; });
   // CM-1375 round 3: per framing, the sun's shadow draws: caster-set changes near the lamp, window / depth changes; picture change per frame
   const mv = {}; for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; const m = (mv[b.pose] ||= { frames: 0, moving: 0, draws: 0, csChg: 0, add: 0, rem: 0, nRange: [1e9, 0], extChg: 0, nfChg: 0, lh: [], lhStill: [], mChg: 0 }); m.frames++;
-    const moving = a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 1e-4); if (moving) m.moving++; if (b.lh) (moving ? m.lh : m.lhStill).push(b.lh[0]); if (a.m !== b.m) m.mChg++;
+    const moving = a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 1e-4); if (moving) m.moving++; if (b.lh) (moving ? m.lh : m.lhStill).push(b.lh[0]); if (b.lh && moving && b.lh[2] != null) { (m.d2 ||= []).push(b.lh[2]); (m.n16 ||= []).push(b.lh[3]); } if (a.m !== b.m) m.mChg++;
     if (a.ext[0] !== b.ext[0]) m.extChg++; if (a.ext[4] !== b.ext[4] || a.ext[5] !== b.ext[5]) m.nfChg++;
     for (const c of b.cs || []) { m.draws++; if (c[1] || c[2]) m.csChg++; m.add += c[1]; m.rem += c[2]; m.nRange[0] = Math.min(m.nRange[0], c[0]); m.nRange[1] = Math.max(m.nRange[1], c[0]); } }
-  result.move = Object.fromEntries(Object.entries(mv).map(([k, v]) => [k, { ...v, lh: stat(v.lh.map((x) => +x.toFixed(2))), lhStill: stat(v.lhStill.map((x) => +x.toFixed(2))) }])); result.move.csTog = P.csTog;
+  result.move = Object.fromEntries(Object.entries(mv).map(([k, v]) => [k, { ...v, lh: stat(v.lh.map((x) => +x.toFixed(2))), lhStill: stat(v.lhStill.map((x) => +x.toFixed(2))), d2: stat((v.d2 || []).map((x) => +x.toFixed(2))), n16: stat(v.n16 || []) }])); result.move.csTog = P.csTog;
   log('MOVE', JSON.stringify(result.move).slice(0, 5000));
   log('SPLIT', JSON.stringify({ stillSplit: result.lights.stillSplit, aVsAgain: result.lights.aVsAgain, aState: result.lights.aState }));
   log('LIGHTS', JSON.stringify({ list: P.lights, perPose: LS, lumStill: result.lights.lumStill, smCalls: result.lights.smCalls, poses: P.poses }).slice(0, 6000));
