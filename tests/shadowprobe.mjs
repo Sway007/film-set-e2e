@@ -124,6 +124,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
       if (o.full) r.shadowMap.needsUpdate = true;
       if (o.rec && LP.cyc) { (LP.rec ||= [])[LP.cyc.idx % LP.cyc.N] = [sun.position.toArray(), sun.target.position.toArray()]; }
       if (o.replay && LP.cyc && LP.rec) { const q = LP.rec[LP.cyc.idx % LP.cyc.N]; if (q) { sun.position.fromArray(q[0]); sun.target.position.fromArray(q[1]); sun.updateMatrixWorld(); sun.target.updateMatrixWorld(); r.shadowMap.needsUpdate = true; } }
+      if (o.ao0) { try { if (!LP.uAO) W.scene.traverse((m) => { if (LP.uAO || !m.isMesh) return; for (const mt of [].concat(m.material)) { const u = mt && r.properties?.get?.(mt)?.uniforms; if (u?.uAmbAO) { LP.uAO = u.uAmbAO; break; } } }); if (LP.uAO) { LP.aoSeen = Math.max(LP.aoSeen || 0, LP.uAO.value.x); LP.uAO.value.x = 0; } } catch {} }
       if (o.sunOff) { if (LP.sunI0 == null) LP.sunI0 = sun.intensity; sun.intensity = 0; }
       if (o.mapX && !o.mapDone) { o.mapDone = 1; const sh = sun.shadow; LP.mapPrev = sh.mapSize.x; const n2 = Math.min(r.capabilities?.maxTextureSize || 8192, LP.mapPrev * o.mapX); sh.mapSize.set(n2, n2); if (sh.map) { sh.map.depthTexture?.dispose?.(); sh.map.depthTexture = null; sh.map.dispose(); sh.map = null; } r.shadowMap.needsUpdate = true; }
       if (o.sunBias) { sun.shadow.bias *= o.sunBias[0]; sun.shadow.normalBias *= o.sunBias[1]; } } } catch {}
@@ -142,7 +143,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     scene.onBeforeRender = ob; scene.onAfterRender = oa;
     if (rsm && LP.r0) rsm.render = LP.r0; LP.armed = false;
     out.lights = LP.list.map((r) => ({ k: r.k, nm: r.nm, type: r.l.type, cast: !!r.l.castShadow, mats: r.mats.size })); out.inv0 = LP.inv; out.invEnd = inventory(); out.stacks = LP.stacks.slice(0, 60); out.poses = LP.poses ?? []; if (LP.gray) (LP.snaps ||= {})[`end${LP.pose ?? 0}`] = Array.from(LP.gray, (x) => Math.round(x)); out.snaps = LP.snaps ?? {};
-    out.hi = LP.hi ?? []; if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; } out.cyc = LP.cycAll ?? null; out.hookEnd = { hookR: LP.hookR, fhSkip: LP.fhSkip, rcam: LP.rcam, everR: LP.everR ?? null }; try { LP.unwrapHooks?.(); } catch {} if (LP.rWrap) { W.renderer.render = LP.rWrap; LP.rWrap = null; } out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
+    out.hi = LP.hi ?? []; if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; } out.cyc = LP.cycAll ?? null; out.aoSeen = LP.aoSeen ?? null; out.uAO = !!LP.uAO; out.hookEnd = { hookR: LP.hookR, fhSkip: LP.fhSkip, rcam: LP.rcam, everR: LP.everR ?? null }; try { LP.unwrapHooks?.(); } catch {} if (LP.rWrap) { W.renderer.render = LP.rWrap; LP.rWrap = null; } out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
     out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
     out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
     try { const pm = window.__perf?.mods || {}, w = pm.wgpu?.stats; out.env = { dpr: devicePixelRatio, pr: W.renderer?.getPixelRatio?.(), css: [innerWidth, innerHeight], buf: [W.renderer?.domElement?.width, W.renderer?.domElement?.height], wgpu: w ? { state: w.state, reason: w.reason, objects: w.objects, meshes: w.meshes, lit: w.lit ? { frames: w.lit.frames, why: w.lit.why, fallback: w.lit.fallback } : null } : 'absent', nodeIdle: window.__nodeIdle ? { sleeps: window.__nodeIdle.sleeps, why: window.__nodeIdle.whyCount } : null, lod: pm.lod?.stats ? { transitions: pm.lod.stats.transitions } : null, shadowMapType: W.renderer?.shadowMap?.type }; } catch (e) { out.env = { err: String(e).slice(0, 120) }; }
@@ -203,31 +204,28 @@ const POSE = (n) => {
     const setCam = (P0, T0) => { W.camera.position.copy(P0); W.controls.target.copy(T0); W.controls.update?.(); W.camera.lookAt(T0); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
     if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; }
     if (LP.sunI0 != null) { sun.intensity = LP.sunI0; LP.sunI0 = null; }
-    // round 8 (round 7: a cycle later at the same view the picture is identical, so the pattern is a function of the view): 1 = still,
-    // 2 = drag as is (the sun's position / target recorded per frame of the cycle), 3 = camera still, the sun replayed from 2 (does the sun
-    // window moving alone change the floor?), 4 = 3 with every caster around the corridor drawn double-sided into the shadow map,
-    // 5 = drag with double-sided casters, 6 = still with double-sided casters
-    if (LP.dsUndo) { for (const [m, v] of LP.dsUndo) m.shadowSide = v; LP.dsUndo = null; }
-    LP.ovr = n === 2 ? { rec: 1 } : n === 3 ? { replay: 1 } : n === 4 ? { replay: 1, ds: 1 } : n === 5 || n === 6 ? { ds: 1 } : null;
-    if (LP.ovr?.ds && room) { const B = room.box, und = []; W.scene.traverse((o) => { if (!o.isMesh || !o.castShadow) return; const g = o.geometry; if (!g?.boundingBox) g?.computeBoundingBox?.(); const b = g?.boundingBox; if (!b) return; const v = new THREE_V(); v.copy(b.min).add(b.max).multiplyScalar(0.5).applyMatrix4(o.matrixWorld);
-      if (v.x < B[0] - 1 || v.x > B[3] + 1 || v.z < B[2] - 1 || v.z > B[5] + 1) return; for (const m of [].concat(o.material)) if (m && !und.some((u) => u[0] === m)) { und.push([m, m.shadowSide]); m.shadowSide = 2; } }); LP.dsUndo = und; W.renderer.shadowMap.needsUpdate = true; }
-    let casters = null; if (n === 1 && room) { const B = room.box; casters = LP.casters = []; W.scene.traverseVisible((o) => { if (!o.isMesh) return; const g = o.geometry; if (!g?.boundingBox) g?.computeBoundingBox?.(); const b = g?.boundingBox; if (!b) return; const v = new THREE_V(), q = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
-      for (let k = 0; k < 8; k++) { v.set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(o.matrixWorld); q[0] = Math.min(q[0], v.x); q[1] = Math.min(q[1], v.y); q[2] = Math.min(q[2], v.z); q[3] = Math.max(q[3], v.x); q[4] = Math.max(q[4], v.y); q[5] = Math.max(q[5], v.z); }
-      if (q[3] < B[0] - 0.5 || q[0] > B[3] + 0.5 || q[5] < B[2] || q[2] > B[5] || Math.max(q[3] - q[0], q[5] - q[2]) < 1.5) return; const m = [].concat(o.material)[0];
-      if (casters.length < 30) casters.push({ box: q.map((x) => +x.toFixed(2)), cast: !!o.castShadow, recv: !!o.receiveShadow, geo: g.type, idx: !!g.index, tri: g.index ? g.index.count / 3 : (g.attributes?.position?.count ?? 0) / 3, side: m?.side, ss: m?.shadowSide ?? null, tr: !!m?.transparent, op: m?.opacity, cw: m?.colorWrite, mt: m?.type, inst: !!o.isInstancedMesh, ud: Object.keys(o.userData || {}).slice(0, 8) }); }); }
-    const hiN = { 1: 2, 2: 2, 5: 4, 6: 2 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
+    // round 9 (round 8: the sun window replayed with the camera still changes nothing; round 7: the sun off keeps the lit patches): the patches
+    // are lit by something else. 1 = still, 2 = still with the lamp off, 3 = still with the lamp bias -0.004 / normalBias 0.05, 4 = drag as is,
+    // 5 = drag with the lamp bias, 6 = drag with the screen-space AO strength 0 (amb.get() and the AO stats logged)
+    if (LP.ptI0) { for (const [l, v] of LP.ptI0) l.intensity = v; LP.ptI0 = null; }
+    if (LP.ptB0) { for (const [l, b, nb] of LP.ptB0) { l.shadow.bias = b; l.shadow.normalBias = nb; } LP.ptB0 = null; }
+    LP.ovr = n === 2 ? { lampOff: 1 } : n === 3 || n === 5 ? { ptBias: [-0.004, 0.05] } : n === 6 ? { ao0: 1 } : null;
+    if (LP.ovr?.lampOff) { LP.ptI0 = []; for (const rec of LP.list) if (rec.l.isPointLight && rec.l.castShadow) { LP.ptI0.push([rec.l, rec.l.intensity]); rec.l.intensity = 0; } }
+    if (LP.ovr?.ptBias) { LP.ptB0 = []; for (const rec of LP.list) if (rec.l.isPointLight && rec.l.castShadow) LP.ptB0.push([rec.l, rec.l.shadow.bias, rec.l.shadow.normalBias]); }
+    let casters = null; LP.ambGet = (() => { try { const g = W.ambience?.get?.() || {}; return { ao: g.ao, aoMode: g.aoMode, wallAO: g.wallAO, contact: g.contact, shadow: g.shadow, shadowRate: g.shadowRate, night: g.night }; } catch (e) { return String(e).slice(0, 60); } })();
+    const hiN = { 1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
     let put3;
     put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; };
     put3(0, 0);
     setTimeout(() => { const N = 90, CY = 4; LP.cyc = { on: true, n, N, idx: 0, g: [], cp: [], d: [], miss: 0 }; let f = 0;
-      const step = () => { const k = (f % N) / N; if (n === 1 || n === 3 || n === 4 || n === 6) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
+      const step = () => { const k = (f % N) / N; if (n <= 3) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
         if (f < N * CY) LP.anim = requestAnimationFrame(step); else { LP.anim = 0; setTimeout(() => { if (LP.cyc) LP.cyc.on = false; }, 100); } };
       LP.anim = requestAnimationFrame(step); }, 2500);
     LP.prevSnap = snap;
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
-  LP.pose = n; const r = { n, casters: n === 1 ? LP.casters ?? null : null, prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  LP.pose = n; const r = { n, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
 
