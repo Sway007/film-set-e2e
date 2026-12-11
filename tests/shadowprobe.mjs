@@ -13,7 +13,7 @@ const { OUT, launch, dismiss, sleep, log, result, save, shot } = await import('.
 
 const cfg = JSON.parse(fs.readFileSync(path.join(await openBundle('shadow'), 'config.json'), 'utf8'));
 const APP = cfg.app || 'app.tapnow.ai';
-const PROBE_S = Math.max(100, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
+const PROBE_S = Math.max(125, Number(cfg.seconds || 0)); // 6 camera moves 8 s apart + settle time, then 4 interior framings 12 s apart
 const CM_HOST = cfg.cinemap || 'cinemap.tapnow.ai';
 // cmPreview (a CineMap PR preview host, e.g. pr-2374.cinemap.space): the popup stays the production one (production canvas, production
 // world, production API, all read only), but the editor frame's code is the preview build's: the editor page the production /p/ page asks
@@ -97,7 +97,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
  return o; } catch { return null; } };
   // a few full-colour crops of the middle of the canvas (8 consecutive frames mid-sway, one still frame after it): JPEG data URLs
   const hcnv = document.createElement('canvas'); hcnv.width = 800; hcnv.height = 500; const h2 = hcnv.getContext('2d');
-  const hiShot = (src) => { try { if (!(LP.hiReq > 0) || (LP.hi ||= []).length >= 20) return; LP.hiReq--; const sw = src.width, sh = src.height; const q = LP.roi; if (q) h2.drawImage(src, q[0] * sw, q[1] * sh, Math.max(1, (q[2] - q[0]) * sw), Math.max(1, (q[3] - q[1]) * sh), 0, 0, 800, 500); else h2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 800, 500); LP.hi.push({ t: Date.now() - out.wall0, pose: LP.pose ?? 0, cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(3)), sm: smCalls.join(','), url: hcnv.toDataURL('image/jpeg', 0.85) }); } catch {} };
+  const hiShot = (src) => { try { if (!(LP.hiReq > 0) || (LP.hi ||= []).length >= 26) return; LP.hiReq--; const sw = src.width, sh = src.height; const q = LP.roi; if (q) h2.drawImage(src, q[0] * sw, q[1] * sh, Math.max(1, (q[2] - q[0]) * sw), Math.max(1, (q[3] - q[1]) * sh), 0, 0, 800, 500); else h2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 800, 500); LP.hi.push({ t: Date.now() - out.wall0, pose: LP.pose ?? 0, cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(3)), sm: smCalls.join(','), url: hcnv.toDataURL('image/jpeg', 0.85) }); } catch {} };
   let fN = 0;
   const lightRows = () => { if (++fN % 60 === 0) scan(); const rows = []; for (const rec of LP.list) { const l = rec.l, sh = l.shadow; if (!l.castShadow && l !== sun) continue; const mk = sh ? sh.matrix.elements.map((x) => x.toFixed(4)).join(',') : ''; if (!rec.mats.has(mk)) rec.mats.set(mk, rec.mats.size); const p = l.getWorldPosition(sun.position.clone()); rows.push([rec.k, +p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4), +(+l.intensity).toFixed(3), rec.mats.get(mk), sh ? +(+sh.camera.near).toFixed(3) : null, sh ? +(+sh.camera.far).toFixed(3) : null, rec.draws, l.visible ? 1 : 0, l.distance != null ? +(+l.distance).toFixed(3) : null, sh ? (sh.autoUpdate ? 1 : 0) + (sh.needsUpdate ? 2 : 0) : null]); rec.draws = 0; } return rows; };
   let pre = null;
@@ -204,28 +204,30 @@ const POSE = (n) => {
     const setCam = (P0, T0) => { W.camera.position.copy(P0); W.controls.target.copy(T0); W.controls.update?.(); W.camera.lookAt(T0); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
     if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; }
     if (LP.sunI0 != null) { sun.intensity = LP.sunI0; LP.sunI0 = null; }
-    // round 9 (round 8: the sun window replayed with the camera still changes nothing; round 7: the sun off keeps the lit patches): the patches
-    // are lit by something else. 1 = still, 2 = still with the lamp off, 3 = still with the lamp bias -0.004 / normalBias 0.05, 4 = drag as is,
-    // 5 = drag with the lamp bias, 6 = drag with the screen-space AO strength 0 (amb.get() and the AO stats logged)
+    // round 10 (round 9: still frames are clean; only while the view moves the lit floor turns blocky, and the lamp, its bias, the sun and the
+    // screen-space AO do not change that): every pose = 2.5 s still, then the frame-locked drag; a crop still and two mid-drag.
+    // 1 = as is, 2 = both shadow lights off, 3 = perf.shadow off, 4 = perf.objcull off, 5 = perf.lod off, 6 = perf.cull off, 7 = perf.instcull off, 8 = perf.micro off
     if (LP.ptI0) { for (const [l, v] of LP.ptI0) l.intensity = v; LP.ptI0 = null; }
-    if (LP.ptB0) { for (const [l, b, nb] of LP.ptB0) { l.shadow.bias = b; l.shadow.normalBias = nb; } LP.ptB0 = null; }
-    LP.ovr = n === 2 ? { lampOff: 1 } : n === 3 || n === 5 ? { ptBias: [-0.004, 0.05] } : n === 6 ? { ao0: 1 } : null;
+    if (LP.perfOff) { try { window.__perf?.set?.(LP.perfOff, true); } catch {} LP.perfOff = null; }
+    const PK = { 3: 'shadow', 4: 'objcull', 5: 'lod', 6: 'cull', 7: 'instcull', 8: 'micro' }[n];
+    if (PK) { try { LP.perfFlag = window.__perf?.flags?.[PK]; window.__perf?.set?.(PK, false); LP.perfOff = PK; } catch (e) { LP.perfErr = String(e).slice(0, 80); } }
+    LP.ovr = n === 2 ? { lampOff: 1, sunOff: 1 } : null;
     if (LP.ovr?.lampOff) { LP.ptI0 = []; for (const rec of LP.list) if (rec.l.isPointLight && rec.l.castShadow) { LP.ptI0.push([rec.l, rec.l.intensity]); rec.l.intensity = 0; } }
-    if (LP.ovr?.ptBias) { LP.ptB0 = []; for (const rec of LP.list) if (rec.l.isPointLight && rec.l.castShadow) LP.ptB0.push([rec.l, rec.l.shadow.bias, rec.l.shadow.normalBias]); }
+    setTimeout(() => { LP.hiReq = 1; }, 1800); setTimeout(() => { LP.hiReq = 2; }, 3700);
     let casters = null; LP.ambGet = (() => { try { const g = W.ambience?.get?.() || {}; return { ao: g.ao, aoMode: g.aoMode, wallAO: g.wallAO, contact: g.contact, shadow: g.shadow, shadowRate: g.shadowRate, night: g.night }; } catch (e) { return String(e).slice(0, 60); } })();
-    const hiN = { 1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
+    const hiN = 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
     let put3;
     put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; };
     put3(0, 0);
     setTimeout(() => { const N = 90, CY = 4; LP.cyc = { on: true, n, N, idx: 0, g: [], cp: [], d: [], miss: 0 }; let f = 0;
-      const step = () => { const k = (f % N) / N; if (n <= 3) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
+      const step = () => { const k = (f % N) / N; put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
         if (f < N * CY) LP.anim = requestAnimationFrame(step); else { LP.anim = 0; setTimeout(() => { if (LP.cyc) LP.cyc.on = false; }, 100); } };
       LP.anim = requestAnimationFrame(step); }, 2500);
     LP.prevSnap = snap;
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
-  LP.pose = n; const r = { n, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  LP.pose = n; const r = { n, perfOff: LP.perfOff ?? null, perfFlag: LP.perfFlag ?? null, perfErr: LP.perfErr ?? null, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
 
@@ -440,7 +442,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 6 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
+    if (k >= steps.length && poseN < 8 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
       // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
       // round 4: 3 = like a person: the cursor on the corridor for 1.5 s (hover may cut the room open), a screenshot, then a right-drag orbit of
       // ~8 s with the cursor over the corridor (small steps every ~33 ms), a screenshot mid-drag
