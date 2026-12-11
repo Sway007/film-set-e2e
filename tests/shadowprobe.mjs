@@ -163,11 +163,19 @@ const POSE = (n) => {
   // room's floor as it lands on the canvas (LP.roi, re-projected per frame). 2 = as is, 3 = lamp bias, 4 = sun window frozen, 5 = maps redrawn
   // every frame, 6 = sun bias ×3 / normalBias ×2.
   if (n >= 2) {
-    let room = null; try { const rs = W.indoor?.rooms?.() ?? []; let best = 1e9; for (const o of rs) { const R = o.view, I = R?.userData?.indoorRoom; if (!I?.poly) continue; R.updateMatrixWorld(true); const pts = I.poly.map(([x, z]) => new THREE_V(x, I.floorY ?? 0, z).applyMatrix4(R.matrixWorld)); const cx = pts.reduce((a, q) => a + q.x, 0) / pts.length, cz = pts.reduce((a, q) => a + q.z, 0) / pts.length; const d = Math.hypot(cx - p.x, cz - p.z); if (d < best) { best = d; room = { pts, cx, cz, fy: pts[0].y }; } } } catch {}
+    // the corridor: union of the world boxes of the tall, long meshes within 40 m of the lamp (its walls); floor = the box's bottom
+    let room = null; try { const bx = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; let nW = 0; const v = new THREE_V();
+      W.scene.traverseVisible((o) => { if (!o.isMesh || o.isInstancedMesh || !o.geometry) return; const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox(); const b = g.boundingBox; if (!b) return; const q = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9];
+        for (let k = 0; k < 8; k++) { v.set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(o.matrixWorld); q[0] = Math.min(q[0], v.x); q[1] = Math.min(q[1], v.y); q[2] = Math.min(q[2], v.z); q[3] = Math.max(q[3], v.x); q[4] = Math.max(q[4], v.y); q[5] = Math.max(q[5], v.z); }
+        const lx = q[3] - q[0], lz = q[5] - q[2], ly = q[4] - q[1], cx = (q[0] + q[3]) / 2, cz = (q[2] + q[5]) / 2; if (ly < 2 || ly > 30 || Math.max(lx, lz) < 10 || Math.max(lx, lz) > 120 || Math.hypot(cx - p.x, cz - p.z) > 40) return;
+        nW++; for (let k = 0; k < 3; k++) { bx[k] = Math.min(bx[k], q[k]); bx[k + 3] = Math.max(bx[k + 3], q[k + 3]); } });
+      if (nW) { const lx = bx[3] - bx[0], lz = bx[5] - bx[2], cx = (bx[0] + bx[3]) / 2, cz = (bx[2] + bx[5]) / 2, fy1 = Number.isFinite(fy) ? fy : bx[1];
+        room = { nW, box: bx.map((x) => +x.toFixed(2)), cx, cz, fy: fy1, len: Math.max(lx, lz), ax: lx >= lz ? { x: 1, z: 0 } : { x: 0, z: 1 },
+          pts: [[bx[0], bx[2]], [bx[3], bx[2]], [bx[3], bx[5]], [bx[0], bx[5]]].map(([x, z]) => new THREE_V(x, fy1, z)) }; } } catch (e) { LP.roomErr = String(e).slice(0, 80); }
     let ax = { x: 0, z: 1 }, len = 20, mid = { x: p.x, z: p.z + 10 }, fy0 = fy;
-    if (room) { let bx = null, bl = 0; for (let i = 0; i < room.pts.length; i++) { const a = room.pts[i], b = room.pts[(i + 1) % room.pts.length], l = Math.hypot(b.x - a.x, b.z - a.z); if (l > bl) { bl = l; bx = { x: (b.x - a.x) / l, z: (b.z - a.z) / l }; } } ax = bx; len = bl; mid = { x: room.cx, z: room.cz }; fy0 = room.fy; if ((p.x - mid.x) * ax.x + (p.z - mid.z) * ax.z > 0) ax = { x: -ax.x, z: -ax.z }; } // ax points away from the lamp
-    LP.room = room ? { n: room.pts.length, len: +len.toFixed(1), fy: +fy0.toFixed(2) } : null;
-    const T = new THREE_V(mid.x, fy0, mid.z), D0 = Math.max(18, len * 1.5), H0 = Math.max(14, len * 1.1), A0 = 0.2;
+    if (room) { ax = room.ax; len = room.len; mid = { x: room.cx, z: room.cz }; fy0 = room.fy; if ((p.x - mid.x) * ax.x + (p.z - mid.z) * ax.z > 0) ax = { x: -ax.x, z: -ax.z }; } // ax points away from the lamp
+    LP.room = room ? { nW: room.nW, box: room.box, len: +len.toFixed(1), fy: +fy0.toFixed(2) } : { err: LP.roomErr ?? 'none' };
+    const T = new THREE_V(mid.x, fy0, mid.z), D0 = Math.max(10, len * 0.75), H0 = Math.max(10, len * 0.8), A0 = 0.25;
     const put2 = (ang, k) => { const ca = Math.cos(ang), sa = Math.sin(ang), dx = ax.x * ca - ax.z * sa, dz = ax.x * sa + ax.z * ca; W.camera.position.set(T.x + dx * D0 * k, T.y + H0 * k, T.z + dz * D0 * k); W.controls.target.copy(T); W.controls.update?.(); W.camera.lookAt(T); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.();
       if (room) { const cam = W.camera; let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of room.pts) { const v = q.clone().project(cam), sx = (v.x + 1) / 2, sy = (1 - v.y) / 2; x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy); } LP.roi = [Math.max(0, x0), Math.max(0, y0), Math.min(1, x1), Math.min(1, y1)]; } };
     LP.ovr = n === 3 ? { ptBias: [-0.004, 0.05] } : n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { sunBias: [3, 2] } : null;
