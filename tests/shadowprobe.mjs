@@ -137,7 +137,7 @@ const POSE = (n) => {
   // CM-1375 round 3 (Sway's recording: Free view from outside and above, looking into the roofless corridor; the floor shadows jump only
   // while the view moves). 2 = a full orbit around the corridor over 11 s, 3 = still at the start of that orbit, 4 = dolly in to half the
   // distance and back over 8 s, then still. Camera only, driven per frame from requestAnimationFrame (the same path a drag takes per frame).
-  const C = { x: p.x, y: fy, z: p.z + 4 }, RAD0 = 18, HGT = 11;
+  const C = { x: p.x, y: fy, z: p.z + 6 }, RAD0 = 34, HGT = 26;
   const put = (ang, rr) => { W.camera.position.set(C.x + Math.sin(ang) * rr, C.y + HGT * (rr / RAD0), C.z + Math.cos(ang) * rr); W.controls.target.set(C.x, C.y, C.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); };
   const run = (ms, f) => { const t0 = performance.now(); const step = () => { const k = Math.min(1, (performance.now() - t0) / ms); f(k); LP.anim = k < 1 ? requestAnimationFrame(step) : 0; }; LP.anim = requestAnimationFrame(step); };
   if (n >= 2) {
