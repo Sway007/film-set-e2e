@@ -178,9 +178,9 @@ const POSE = (n) => {
     const T = new THREE_V(mid.x, fy0, mid.z), D0 = Math.max(10, len * 0.75), H0 = Math.max(10, len * 0.8), A0 = 0.25;
     const put2 = (ang, k) => { const ca = Math.cos(ang), sa = Math.sin(ang), dx = ax.x * ca - ax.z * sa, dz = ax.x * sa + ax.z * ca; W.camera.position.set(T.x + dx * D0 * k, T.y + H0 * k, T.z + dz * D0 * k); W.controls.target.copy(T); W.controls.update?.(); W.camera.lookAt(T); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.();
       if (room) { const cam = W.camera; let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of room.pts) { const v = q.clone().project(cam), sx = (v.x + 1) / 2, sy = (1 - v.y) / 2; x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy); } LP.roi = [Math.max(0, x0), Math.max(0, y0), Math.min(1, x1), Math.min(1, y1)]; } };
-    LP.ovr = n === 3 ? { ptBias: [-0.004, 0.05] } : n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { sunBias: [3, 2] } : null;
+    LP.ovr = n === 3 ? null : n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { sunBias: [3, 2] } : null;
     put2(A0, 1); if (n === 2) setTimeout(() => { LP.hiReq = 8; }, 3300); if (n === 4) setTimeout(() => { LP.hiReq = 4; }, 3300);
-    run(10000, (k) => put2(A0 + 0.21 * Math.sin(2 * Math.PI * 2 * k), 1 + 0.15 * Math.sin(2 * Math.PI * 2 * k + 1)));
+    if (n !== 3) run(10000, (k) => put2(A0 + 0.21 * Math.sin(2 * Math.PI * 2 * k), 1 + 0.15 * Math.sin(2 * Math.PI * 2 * k + 1))); // 3: still here; the Node side hovers the corridor and drags with the mouse
   } else { W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.(); }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
@@ -361,6 +361,17 @@ try {
   for (const f of page.frames()) await f.evaluate(GUARD).catch(() => {});
   page.on('framenavigated', (f) => { f.evaluate(GUARD).then(() => f.evaluate(() => { window.__roAllowEngine = false; })).catch(() => {}); });
   // probe + screenshots side by side
+  // round 4 diag: which layer could cut the corridor open in the main view (Sway's screenshot shows it roofless, ours shows the roof)
+  const DIAG = () => { const W = window.__workshop, I = window.__interior, M = I?.M, r = {};
+    try { r.rooms = W.indoor?.rooms?.()?.length ?? null; r.indoorStats = W.indoor?.stats ? JSON.stringify(W.indoor.stats).slice(0, 200) : null; r.cutState = W.indoor?.state ? { on: W.indoor.state.on, seal: W.indoor.state.seal } : null; } catch (e) { r.e1 = String(e).slice(0, 80); }
+    try { r.interior = M ? { mode: M.mode, edit: M.edit, suspended: !!M.suspended, shootPlan: !!M.shootPlan, cluster: !!M.cluster, inside: !!I.inside } : null; } catch (e) { r.e2 = String(e).slice(0, 80); }
+    try { r.shoot = window.__shoot ? { view: window.__shoot.currentView ?? null } : null; r.body = [...document.body.classList].filter((c) => /shoot|interior|lens|plan|director|film/.test(c)).join(' '); } catch {}
+    try { const kinds = {}; for (const o of W.objects) { const k = o.kind?.id ?? '?'; kinds[k] = (kinds[k] || 0) + 1; } r.kinds = kinds; } catch {}
+    try { let ce = 0, ceV = 0, roof = 0, roofV = 0; W.scene.traverse((o) => { const u = o.userData || {}; if (u.indoorCeiling) { ce++; if (o.visible) ceV++; } if (/roof|ceil|天花|屋顶/i.test(o.name || '')) { roof++; if (o.visible) roofV++; } }); r.ceil = [ce, ceV, roof, roofV]; } catch {}
+    try { const mc = window.__mc ?? window.__multicam; r.mc = mc ? { cams: mc.scene?.cams?.length ?? null } : null; } catch {}
+    r.globals = Object.keys(window).filter((k) => /^__(mc|multi|shoot|director|interior|stage|block|crowd|film)/i.test(k));
+    return r; };
+  result.diag0 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG0', JSON.stringify(result.diag0).slice(0, 1500));
   const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
   const box = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const r = f?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
@@ -376,10 +387,16 @@ try {
     }
     if (k >= steps.length && poseN < 6 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
       // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
+      // round 4: 3 = like a person: the cursor on the corridor for 1.5 s (hover may cut the room open), a screenshot, then a right-drag orbit of
+      // ~8 s with the cursor over the corridor (small steps every ~33 ms), a screenshot mid-drag
+      if (poseN === 3 && box && r?.roi) { const fr = await page.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find((x) => /cinemap/.test(x.src)); const q = f?.getBoundingClientRect(); return q ? { x: q.x, y: q.y, w: q.width, h: q.height } : null; });
+        if (fr) { const hx = fr.x + fr.w * (r.roi[0] + r.roi[2]) / 2, hy = fr.y + fr.h * Math.min(0.85, (r.roi[1] + r.roi[3]) / 2); await page.mouse.move(hx, hy); await sleep(1500); await shot(page, 'hover'); result.hoverDiag = await ed.evaluate(DIAG).catch(() => null);
+          await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 240; j++) { await page.mouse.move(hx + 60 * Math.sin(j / 19), hy + 8 * Math.sin(j / 31)); if (j === 100) await ed.evaluate(() => { window.__lp.hiReq = 6; }).catch(() => {}); if (j === 120) await shot(page, 'drag-mid'); await sleep(33); } await page.mouse.up({ button: 'right' }); await shot(page, 'drag-end'); } }
       if (poseN === 4 && box && false) { await sleep(1500); await page.mouse.move(box.x, box.y); await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 40; j++) { await page.mouse.move(box.x + j * 3, box.y + Math.sin(j / 6) * 4); await sleep(150); } await page.mouse.up({ button: 'right' }); acts.push({ t: Date.now(), kind: 'orbit-end', v: 4 }); } }
     if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }
+  result.diag1 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG1', JSON.stringify(result.diag1).slice(0, 1500));
   const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
   for (const [i, h] of (P.hi || []).entries()) { try { fs.writeFileSync(path.join(OUT, `hi${String(i).padStart(2, '0')}_pose${h.pose}.jpg`), Buffer.from(h.url.split(',')[1], 'base64')); h.url = null; } catch {} }
   fs.writeFileSync(path.join(OUT, 'probe.json'), JSON.stringify({ ...P, shotsAt }, null, 1));
