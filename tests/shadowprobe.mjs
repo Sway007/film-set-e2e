@@ -86,7 +86,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
   // a weighted sum of their world positions. If this changes between draws while the camera stands still, the map's content changes.
   const _v = sun.position.clone(); let occ = null;
   const occSig = (pl) => { const lp = pl.getWorldPosition(sun.position.clone()), R = (pl.distance || 12) + 1; let n = 0, ni = 0, h = 0, hv = 0; scene.traverseVisible((o) => { if (!(o.isMesh && o.castShadow)) return; _v.setFromMatrixPosition(o.matrixWorld); const r = o.geometry?.boundingSphere?.radius ?? 0; if (_v.distanceTo(lp) > R + r * Math.max(o.scale.x, o.scale.y, o.scale.z) && !o.isInstancedMesh) return; n++; if (o.isInstancedMesh) { ni += o.count; hv += o.count * 7.31; } h += _v.x * 1.13 + _v.y * 2.71 + _v.z * 3.97 + n * 0.017; }); return [n, ni, +h.toFixed(3), +hv.toFixed(2)]; };
-  if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); if (sc === scene && rsm.needsUpdate && !occ) { const pl = lights.find((l) => l.isPointLight); if (pl) occ = occSig(pl); } } catch {} return r0.apply(this, arguments); }; }
+  if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (smCalls.length < 8) smCalls.push(`${cam === W.camera ? 'M' : 'o'}${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); if (sc === scene && rsm.needsUpdate && !occ) { const pl = lights.find((l) => l.isPointLight); if (pl) occ = occSig(pl); } } catch {} return r0.apply(this, arguments); }; }
   const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null, lprev2 = null;
   const lumHi = (src) => { try { const sw = src.width || 192, sh = src.height || 108; l2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 192, 108); // the middle quarter of the canvas (the corridor is framed there)
  const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0, d2 = 0, n16 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; if (lprev2) { const y = Math.abs(g[k] - 2 * lprev[k] + lprev2[k]); d2 += y; if (y > 16) n16++; } } } const o = lprev ? [+(dd / g.length).toFixed(3), n6, lprev2 ? +(d2 / g.length).toFixed(3) : null, n16] : null; lprev2 = lprev; lprev = g; LP.gray = g; return o; } catch { return null; } };
@@ -197,7 +197,8 @@ try {
       let fu = null; try { fu = q.frame().url(); } catch {}
       const cmHost = !!u && /cinemap\./.test(u.host), fromEditor = fu == null ? cmHost : /\/app\/procgen\//.test(fu) && /cinemap\./.test(fu);
       const P = blocked.pre;
-      if (!fromEditor || (u && u.host === CM_HOST && (u.pathname.startsWith('/api/engine/') || u.pathname === '/api/assets/sign'))) { if (u) { P.passedByHost[u.host] = (P.passedByHost[u.host] || 0) + 1; if (P.passedPaths.length < 40) P.passedPaths.push(`${m} ${mask(u)}${fromEditor ? ' (editor)' : ''}`); } return route.fallback(); }
+      // round 4 (several sets opened, canvas zoomed): only these pass, from any frame
+      if (u && u.host === CM_HOST && (u.pathname.startsWith('/api/engine/') || u.pathname === '/api/assets/sign')) { if (u) { P.passedByHost[u.host] = (P.passedByHost[u.host] || 0) + 1; if (P.passedPaths.length < 40) P.passedPaths.push(`${m} ${mask(u)}${fromEditor ? ' (editor)' : ''}`); } return route.fallback(); }
       if (u) { P.byHost[u.host] = (P.byHost[u.host] || 0) + 1; if (P.paths.length < 40) P.paths.push(`${m} ${mask(u)}`); } return route.abort();
     }
     if (u) { blocked.byHost[u.host] = (blocked.byHost[u.host] || 0) + 1; if (blocked.paths.length < 60) blocked.paths.push(`${m} ${mask(u)}`); } return route.abort();
@@ -272,15 +273,38 @@ try {
   }
   await page.goto(`https://${APP}/p/${cfg.canvas}?t=c`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(20000); await dismiss(page);
   result.canvasOpened = /\/p\//.test(page.url());
-  // the set's card, found by its node id; panned into the middle (the card's "Enter 3D film set" button opens the popup)
-  const sel = `[data-id="${cfg.node}"]`;
-  const rect = () => page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }, sel);
-  let r = await rect(); for (let i = 0; i < 30 && !r; i++) { await sleep(2000); r = await rect(); } result.cardFound = !!r; // the canvas can take longer than 20 s to draw (run #212)
-  if (!r) { await shot(page, 'no-card'); throw new Error('set card not found (no access to this canvas, or not drawn as DOM)'); }
-  await page.mouse.move(800, 500);
-  for (let i = 0; i < 30 && r; i++) { const dx = r.x + r.w / 2 - 800, dy = r.y + Math.min(r.h, 400) / 2 - 500; if (Math.abs(dx) < 40 && Math.abs(dy) < 40) break; await page.mouse.wheel(Math.max(-800, Math.min(800, dx / 1.2)), Math.max(-800, Math.min(800, dy / 1.2))); await sleep(400); r = await rect(); }
-  await sleep(5000);
-  await page.click(`${sel} button:has-text("Enter 3D film set")`, { timeout: 30000 });
+  // CM-1375 round 4: Sway's recording is of a set that has a camera (the playback row says "1 camera"); the configured node opens one
+  // without. List every film-set card on the canvas (titles stay in the encrypted results), open each one whose title matches the
+  // configured one, and keep the first that shows the playback row. Opening a set is a read; nothing on the canvas is changed.
+  const ENTER = 'button:has-text("Enter 3D film set")';
+  const listCards = () => page.evaluate((b) => [...document.querySelectorAll('[data-id]')].filter((n) => [...n.querySelectorAll('button')].some((x) => /Enter 3D film set/.test(x.textContent || ''))).map((n) => { const r = n.getBoundingClientRect(); return { id: n.getAttribute('data-id'), t: (n.textContent || '').replace(/\s+/g, ' ').slice(0, 80), x: Math.round(r.x), y: Math.round(r.y) }; }), ENTER);
+  const centre = async (id) => { const sel = `[data-id="${id}"]`; const rect = () => page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }, sel);
+    let r = await rect(); for (let i = 0; i < 30 && !r; i++) { await sleep(2000); r = await rect(); } if (!r) return false; await page.mouse.move(800, 500);
+    for (let i = 0; i < 30 && r; i++) { const dx = r.x + r.w / 2 - 800, dy = r.y + Math.min(r.h, 400) / 2 - 500; if (Math.abs(dx) < 40 && Math.abs(dy) < 40) break; await page.mouse.wheel(Math.max(-800, Math.min(800, dx / 1.2)), Math.max(-800, Math.min(800, dy / 1.2))); await sleep(400); r = await rect(); }
+    return true; };
+  result.cardFound = await centre(cfg.node); // the canvas can take longer than 20 s to draw (run #212)
+  if (!result.cardFound) { await shot(page, 'no-card'); throw new Error('set card not found (no access to this canvas, or not drawn as DOM)'); }
+  const seen = new Map(); for (const c of await listCards()) seen.set(c.id, c);
+  await page.mouse.move(800, 500); for (let z = 0; z < 6; z++) { await page.keyboard.down('Control'); await page.mouse.wheel(0, 300); await page.keyboard.up('Control'); await sleep(700); for (const c of await listCards()) if (!seen.has(c.id)) seen.set(c.id, c); }
+  await shot(page, 'cards-zoomed-out');
+  const title0 = (seen.get(cfg.node)?.t || '').slice(0, 8);
+  result.cards = [...seen.values()].map((c) => ({ conf: c.id === cfg.node, t: c.t, x: c.x, y: c.y }));
+  for (let z = 0; z < 6; z++) { await page.keyboard.down('Control'); await page.mouse.wheel(0, -300); await page.keyboard.up('Control'); await sleep(500); }
+  const cands = [...seen.values()].filter((c) => c.id !== cfg.node && title0 && c.t.startsWith(title0)).map((c) => c.id).concat([cfg.node]);
+  const camsText = async () => { const l = page.getByText(/^\d+ cameras?$/); return (await l.count().catch(() => 0)) ? (await l.first().textContent().catch(() => '')) : ''; };
+  const waitEditor = async (n) => { for (let i = 0; i < n; i++) { await sleep(1000); for (const f of page.frames()) { if (!/editor\.html/.test(f.url())) continue; if (await f.evaluate(() => !!window.__workshop?.sun && !!window.__workshop?.ambience).catch(() => false)) return f; } } return null; };
+  result.tried = [];
+  let picked = null;
+  for (const id of cands.slice(0, 5)) {
+    const ok = await centre(id); if (!ok) { result.tried.push({ conf: id === cfg.node, found: false }); continue; }
+    await sleep(3000); await page.click(`[data-id="${id}"] ${ENTER}`, { timeout: 30000 }).catch(() => {});
+    const f = await waitEditor(120); await sleep(10000); const cams = await camsText();
+    result.tried.push({ conf: id === cfg.node, editor: !!f, cams, t: (seen.get(id)?.t || '').slice(0, 40) }); await shot(page, `try-${result.tried.length}`);
+    if (cams || id === cfg.node) { picked = id; break; }
+    await page.keyboard.press('Escape').catch(() => {}); await sleep(1500); const cl = page.getByRole('button', { name: /close/i }); if (await page.frames().some((fr) => /editor\.html/.test(fr.url()))) await cl.last().click({ timeout: 3000 }).catch(() => {}); await sleep(4000);
+  }
+  result.picked = picked === cfg.node ? 'configured' : picked ? 'other' : 'none';
+  log('CARDS', JSON.stringify({ n: result.cards.length, sameTitle: cands.length - 1, tried: result.tried.map((x) => ({ conf: x.conf, editor: x.editor, cams: x.cams })), picked: result.picked }));
   let ed = null; const edLog = []; result.editorLog = edLog; result.editorState = [];
   ctx.on('console', (m) => { try { const u = m.location()?.url || ''; if (/\/app\/procgen\//.test(u) && edLog.length < 120) edLog.push(`${m.type()} ${m.text().slice(0, 200)}`); } catch {} });
   for (let i = 0; i < 150 && !ed; i++) {
@@ -355,7 +379,7 @@ try {
   result.lights = { list: P.lights, inv0: P.inv0, invEnd: P.invEnd, perPose: LS, stacks: P.stacks, poses: P.poses, lumStill: Object.fromEntries(Object.entries(lhPose).map(([k, v]) => [k, { n: v.length, medDiff: med(v.map((x) => x[0])), medN6: med(v.map((x) => x[1])), p90N6: (() => { const x = v.map((y) => y[1]).sort((p, q) => p - q); return x[Math.floor(x.length * 0.9)] ?? null; })() }])),
     smCalls: (() => { const c = {}; for (const f of F) for (const x of f.sm || []) c[x] = (c[x] || 0) + 1; return c; })() };
   // per framing: frames where the camera did not move, split by whether the shadow maps were redrawn that frame; and view A vs A again
-  const split = {}; for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; if (!b.lh || a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 1e-4)) continue; const drew = (b.sm || []).some((x) => /^S\d+n/.test(x)); const sm = (split[b.pose] ||= { drew: [], kept: [], mChg: 0 }); (drew ? sm.drew : sm.kept).push(b.lh[1]); if (a.m !== b.m) sm.mChg++; }
+  const split = {}; for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; if (!b.lh || a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 1e-4)) continue; const drew = (b.sm || []).some((x) => /^MS\d+n/.test(x)); const sm = (split[b.pose] ||= { drew: [], kept: [], mChg: 0 }); (drew ? sm.drew : sm.kept).push(b.lh[1]); if (a.m !== b.m) sm.mChg++; }
   const stat = (a) => { const x = [...a].sort((p, q) => p - q); return { n: x.length, med: x[x.length >> 1] ?? null, p90: x[Math.floor(x.length * 0.9)] ?? null, max: x[x.length - 1] ?? null, over50: x.filter((v) => v > 50).length }; };
   result.lights.stillSplit = Object.fromEntries(Object.entries(split).map(([k, v]) => [k, { drew: stat(v.drew), kept: stat(v.kept), sunMatrixChanges: v.mChg }]));
   const S = P.snaps || {}; const cmp = (x, y) => { if (!x || !y) return null; let d = 0, n6 = 0; for (let i = 0; i < x.length; i++) { const e = Math.abs(x[i] - y[i]); d += e; if (e > 6) n6++; } return { mean: +(d / x.length).toFixed(3), n6 }; };
@@ -364,7 +388,7 @@ try {
   // CM-1375 round 3: per framing, the sun's shadow draws: caster-set changes near the lamp, window / depth changes; picture change per frame
   const mv = {}; for (let i = 1; i < F.length; i++) { const a = F[i - 1], b = F[i]; const m = (mv[b.pose] ||= { frames: 0, moving: 0, draws: 0, csChg: 0, add: 0, rem: 0, nRange: [1e9, 0], extChg: 0, nfChg: 0, lh: [], lhStill: [], mChg: 0 }); m.frames++;
     const moving = a.cam.some((x, j) => Math.abs(x - b.cam[j]) > 1e-4); if (moving) m.moving++; if (b.lh) (moving ? m.lh : m.lhStill).push(b.lh[0]); if (b.lh && moving && b.lh[2] != null) { (m.d2 ||= []).push(b.lh[2]); (m.n16 ||= []).push(b.lh[3]); } if (a.m !== b.m) m.mChg++;
-    if (a.ext[0] !== b.ext[0]) m.extChg++; if (a.ext[4] !== b.ext[4] || a.ext[5] !== b.ext[5]) m.nfChg++;
+    if (a.ext[0] !== b.ext[0]) m.extChg++; for (const x of b.sm || []) { if (x[0] === 'o') { m.oCalls = (m.oCalls || 0) + 1; if (/n/.test(x)) m.oDrew = (m.oDrew || 0) + 1; } else if (/n/.test(x)) m.mDrew = (m.mDrew || 0) + 1; } if (a.ext[4] !== b.ext[4] || a.ext[5] !== b.ext[5]) m.nfChg++;
     for (const c of b.cs || []) { m.draws++; if (c[1] || c[2]) m.csChg++; m.add += c[1]; m.rem += c[2]; m.nRange[0] = Math.min(m.nRange[0], c[0]); m.nRange[1] = Math.max(m.nRange[1], c[0]); } }
   result.move = Object.fromEntries(Object.entries(mv).map(([k, v]) => [k, { ...v, lh: stat(v.lh.map((x) => +x.toFixed(2))), lhStill: stat(v.lhStill.map((x) => +x.toFixed(2))), d2: stat((v.d2 || []).map((x) => +x.toFixed(2))), n16: stat(v.n16 || []) }])); result.move.csTog = P.csTog;
   log('MOVE', JSON.stringify(result.move).slice(0, 5000));
