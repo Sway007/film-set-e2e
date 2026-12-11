@@ -96,6 +96,8 @@ const PROBE = (seconds) => new Promise((resolve) => {
   let fN = 0;
   const lightRows = () => { if (++fN % 60 === 0) scan(); const rows = []; for (const rec of LP.list) { const l = rec.l, sh = l.shadow; if (!l.castShadow && l !== sun) continue; const mk = sh ? sh.matrix.elements.map((x) => x.toFixed(4)).join(',') : ''; if (!rec.mats.has(mk)) rec.mats.set(mk, rec.mats.size); const p = l.getWorldPosition(sun.position.clone()); rows.push([rec.k, +p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4), +(+l.intensity).toFixed(3), rec.mats.get(mk), sh ? +(+sh.camera.near).toFixed(3) : null, sh ? +(+sh.camera.far).toFixed(3) : null, rec.draws, l.visible ? 1 : 0, l.distance != null ? +(+l.distance).toFixed(3) : null, sh ? (sh.autoUpdate ? 1 : 0) + (sh.needsUpdate ? 2 : 0) : null]); rec.draws = 0; } return rows; };
   let pre = null;
+  // round 5: camera monitor and pip stopped = renderer.render for any camera other than the main view skipped while LP.ovr.noOther
+  try { const R = W.renderer; if (R && !LP.rWrap) { const rr = R.render; LP.rWrap = rr; LP.skipped = 0; R.render = function (sc, cam) { if (LP.ovr?.noOther && cam !== W.camera) { LP.skipped++; return; } return rr.apply(this, arguments); }; } } catch {}
   const ob = scene.onBeforeRender, oa = scene.onAfterRender;
   scene.onBeforeRender = function (r, s, cam, rt) {
     try { if (cam === W.camera && !(rt ?? r.getRenderTarget?.())) { const sm = r.shadowMap; pre = { auto: sm.autoUpdate, need: sm.needsUpdate, mPre: idOf(key(sun.shadow.matrix)), busy: !!amb?.busy, film: !!amb?.film }; } } catch {}
@@ -126,7 +128,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     scene.onBeforeRender = ob; scene.onAfterRender = oa;
     if (rsm && LP.r0) rsm.render = LP.r0; LP.armed = false;
     out.lights = LP.list.map((r) => ({ k: r.k, nm: r.nm, type: r.l.type, cast: !!r.l.castShadow, mats: r.mats.size })); out.inv0 = LP.inv; out.invEnd = inventory(); out.stacks = LP.stacks.slice(0, 60); out.poses = LP.poses ?? []; if (LP.gray) (LP.snaps ||= {})[`end${LP.pose ?? 0}`] = Array.from(LP.gray, (x) => Math.round(x)); out.snaps = LP.snaps ?? {};
-    out.hi = LP.hi ?? []; out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
+    out.hi = LP.hi ?? []; out.skipped = LP.skipped ?? null; if (LP.rWrap) { W.renderer.render = LP.rWrap; LP.rWrap = null; } out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
     out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
     out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
     try { const pm = window.__perf?.mods || {}, w = pm.wgpu?.stats; out.env = { dpr: devicePixelRatio, pr: W.renderer?.getPixelRatio?.(), css: [innerWidth, innerHeight], buf: [W.renderer?.domElement?.width, W.renderer?.domElement?.height], wgpu: w ? { state: w.state, reason: w.reason, objects: w.objects, meshes: w.meshes, lit: w.lit ? { frames: w.lit.frames, why: w.lit.why, fallback: w.lit.fallback } : null } : 'absent', nodeIdle: window.__nodeIdle ? { sleeps: window.__nodeIdle.sleeps, why: window.__nodeIdle.whyCount } : null, lod: pm.lod?.stats ? { transitions: pm.lod.stats.transitions } : null, shadowMapType: W.renderer?.shadowMap?.type }; } catch (e) { out.env = { err: String(e).slice(0, 120) }; }
@@ -175,12 +177,13 @@ const POSE = (n) => {
     let ax = { x: 0, z: 1 }, len = 20, mid = { x: p.x, z: p.z + 10 }, fy0 = fy;
     if (room) { ax = room.ax; len = room.len; mid = { x: room.cx, z: room.cz }; fy0 = room.fy; if ((p.x - mid.x) * ax.x + (p.z - mid.z) * ax.z > 0) ax = { x: -ax.x, z: -ax.z }; } // ax points away from the lamp
     LP.room = room ? { nW: room.nW, box: room.box, len: +len.toFixed(1), fy: +fy0.toFixed(2) } : { err: LP.roomErr ?? 'none' };
-    const T = new THREE_V(mid.x, fy0, mid.z), D0 = Math.max(10, len * 0.75), H0 = Math.max(10, len * 0.8), A0 = 0.25;
+    // round 5 (Sway's screenshot 16): low and close past the open end, looking down the corridor at its floor (debris, moon patches)
+    const T = new THREE_V(mid.x + ax.x * len * 0.1, fy0, mid.z + ax.z * len * 0.1), D0 = len * 0.5 + 3, H0 = 7, A0 = 0.15;
     const put2 = (ang, k) => { const ca = Math.cos(ang), sa = Math.sin(ang), dx = ax.x * ca - ax.z * sa, dz = ax.x * sa + ax.z * ca; W.camera.position.set(T.x + dx * D0 * k, T.y + H0 * k, T.z + dz * D0 * k); W.controls.target.copy(T); W.controls.update?.(); W.camera.lookAt(T); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.();
       if (room) { const cam = W.camera; let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const q of room.pts) { const v = q.clone().project(cam), sx = (v.x + 1) / 2, sy = (1 - v.y) / 2; x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy); } LP.roi = [Math.max(0, x0), Math.max(0, y0), Math.min(1, x1), Math.min(1, y1)]; } };
-    LP.ovr = n === 3 ? null : n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { sunBias: [3, 2] } : null;
-    put2(A0, 1); if (n === 2) setTimeout(() => { LP.hiReq = 8; }, 3300); if (n === 4) setTimeout(() => { LP.hiReq = 4; }, 3300);
-    if (n !== 3) run(10000, (k) => put2(A0 + 0.21 * Math.sin(2 * Math.PI * 2 * k), 1 + 0.15 * Math.sin(2 * Math.PI * 2 * k + 1))); // 3: still here; the Node side hovers the corridor and drags with the mouse
+    LP.ovr = n === 3 ? null : n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { ptBias: [-0.004, 0.05] } : n === 7 ? { noOther: 1 } : null;
+    put2(A0, 1); if (n === 2) setTimeout(() => { LP.hiReq = 6; }, 3300); if (n === 4) setTimeout(() => { LP.hiReq = 4; }, 3300); if (n >= 6) setTimeout(() => { LP.hiReq = 2; }, 3300);
+    if (n !== 3) run(10000, (k) => put2(A0 + 0.12 * Math.sin(2 * Math.PI * 2 * k), 1 + 0.1 * Math.sin(2 * Math.PI * 2 * k + 1))); // 3: still here; the Node side hovers the corridor and drags with the mouse
   } else { W.camera.position.set(p.x + q[0], fy + q[1], p.z + q[2]); W.controls.target.set(p.x + q[3], fy, p.z + q[4]); W.controls.update?.(); window.__nodeIdle?.wake?.(); }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
@@ -399,7 +402,7 @@ try {
       else { await page.mouse.down({ button: 'right' }); for (let j = 1; j <= 8; j++) { await page.mouse.move(box.x + (v * j) / 8, box.y); await sleep(40); } await page.mouse.up({ button: 'right' }); }
       nextAct = Date.now() - t0 + 8000;
     }
-    if (k >= steps.length && poseN < 6 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
+    if (k >= steps.length && poseN < 7 && Date.now() - t0 > POSE_AT + poseN * POSE_HOLD) { poseN++; const r = await ed.evaluate(POSE, poseN).catch((e) => ({ err: String(e?.message || e).slice(0, 120) })); log('pose', JSON.stringify(r)); acts.push({ t: Date.now(), kind: 'pose', v: poseN });
       // 4: from view A, a person slowly turning the view with the mouse (right drag, 40 small steps over ~6 s), then letting go
       // round 4: 3 = like a person: the cursor on the corridor for 1.5 s (hover may cut the room open), a screenshot, then a right-drag orbit of
       // ~8 s with the cursor over the corridor (small steps every ~33 ms), a screenshot mid-drag
