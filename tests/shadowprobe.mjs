@@ -89,7 +89,12 @@ const PROBE = (seconds) => new Promise((resolve) => {
   if (rsm) { const r0 = rsm.render; LP.r0 = r0; rsm.render = function (lights, sc, cam) { try { if (LP.hookI >= 0 && LP.hookSM) LP.hookSM[LP.hookI] = (LP.hookSM[LP.hookI] || 0) + 1; if (smCalls.length < 8) smCalls.push(`${cam === W.camera ? 'M' : 'o'}${sc === scene ? 'S' : 'x'}${lights.length}${rsm.autoUpdate ? 'a' : ''}${rsm.needsUpdate ? 'n' : ''}`); if (sc === scene && rsm.needsUpdate && !occ) { const pl = lights.find((l) => l.isPointLight); if (pl) occ = occSig(pl); } } catch {} return r0.apply(this, arguments); }; }
   const lcnv = document.createElement('canvas'); lcnv.width = 192; lcnv.height = 108; const l2 = lcnv.getContext('2d', { willReadFrequently: true }); let lprev = null, lprev2 = null;
   const lumHi = (src) => { try { const sw = src.width || 192, sh = src.height || 108; const q = LP.roi; if (q) l2.drawImage(src, q[0] * sw, q[1] * sh, Math.max(1, (q[2] - q[0]) * sw), Math.max(1, (q[3] - q[1]) * sh), 0, 0, 192, 108); else l2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 192, 108); // the middle quarter of the canvas (the corridor is framed there)
- const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0, d2 = 0, n16 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; if (lprev2) { const y = Math.abs(g[k] - 2 * lprev[k] + lprev2[k]); d2 += y; if (y > 16) n16++; } } } const o = lprev ? [+(dd / g.length).toFixed(3), n6, lprev2 ? +(d2 / g.length).toFixed(3) : null, n16] : null; lprev2 = lprev; lprev = g; LP.gray = g; return o; } catch { return null; } };
+ const d = l2.getImageData(0, 0, 192, 108).data; const g = new Float32Array(192 * 108); let dd = 0, n6 = 0, d2 = 0, n16 = 0; for (let i = 0, k = 0; i < d.length; i += 4, k++) { g[k] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; if (lprev) { const x = Math.abs(g[k] - lprev[k]); dd += x; if (x > 6) n6++; if (lprev2) { const y = Math.abs(g[k] - 2 * lprev[k] + lprev2[k]); d2 += y; if (y > 16) n16++; } } } const o = lprev ? [+(dd / g.length).toFixed(3), n6, lprev2 ? +(d2 / g.length).toFixed(3) : null, n16] : null; lprev2 = lprev; lprev = g; LP.gray = g;
+ // round 7: the same camera, a cycle later (the drag is frame-locked and periodic: frame f and f + N have the exact same view), so the
+ // change is the picture's own instability, not the motion: mean |luma change| over the floor ROI and the pixels that moved > 8
+ try { const C = LP.cyc; if (C && C.on) { const i = C.idx % C.N, c = Math.floor(C.idx / C.N), cp = [W.camera.position.x, W.camera.position.y, W.camera.position.z, W.controls.target.x, W.controls.target.z];
+   if (c === 0) { C.g[i] = g; C.cp[i] = cp; } else if (C.g[i] && C.cp[i].every((v, j) => Math.abs(v - cp[j]) < 1e-5)) { const h = C.g[i]; let s = 0, n8 = 0; for (let k = 0; k < g.length; k++) { const x = Math.abs(g[k] - h[k]); s += x; if (x > 8) n8++; } C.d.push([c, i, +(s / g.length).toFixed(3), n8]); } else C.miss++; } } catch {}
+ return o; } catch { return null; } };
   // a few full-colour crops of the middle of the canvas (8 consecutive frames mid-sway, one still frame after it): JPEG data URLs
   const hcnv = document.createElement('canvas'); hcnv.width = 800; hcnv.height = 500; const h2 = hcnv.getContext('2d');
   const hiShot = (src) => { try { if (!(LP.hiReq > 0) || (LP.hi ||= []).length >= 20) return; LP.hiReq--; const sw = src.width, sh = src.height; const q = LP.roi; if (q) h2.drawImage(src, q[0] * sw, q[1] * sh, Math.max(1, (q[2] - q[0]) * sw), Math.max(1, (q[3] - q[1]) * sh), 0, 0, 800, 500); else h2.drawImage(src, sw / 4, sh / 4, sw / 2, sh / 2, 0, 0, 800, 500); LP.hi.push({ t: Date.now() - out.wall0, pose: LP.pose ?? 0, cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(3)), sm: smCalls.join(','), url: hcnv.toDataURL('image/jpeg', 0.85) }); } catch {} };
@@ -117,6 +122,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
       if (o.freeze) { const f = o.freeze, c = sun.shadow.camera; if (!f.p) { f.p = sun.position.clone(); f.t = sun.target.position.clone(); f.e = [c.left, c.right, c.top, c.bottom, c.near, c.far]; f.b = [sun.shadow.bias, sun.shadow.normalBias, sun.shadow.radius]; }
         sun.position.copy(f.p); sun.target.position.copy(f.t); [c.left, c.right, c.top, c.bottom, c.near, c.far] = f.e; c.updateProjectionMatrix(); [sun.shadow.bias, sun.shadow.normalBias, sun.shadow.radius] = f.b; sun.updateMatrixWorld(); sun.target.updateMatrixWorld(); }
       if (o.full) r.shadowMap.needsUpdate = true;
+      if (o.sunOff) { if (LP.sunI0 == null) LP.sunI0 = sun.intensity; sun.intensity = 0; }
       if (o.mapX && !o.mapDone) { o.mapDone = 1; const sh = sun.shadow; LP.mapPrev = sh.mapSize.x; const n2 = Math.min(r.capabilities?.maxTextureSize || 8192, LP.mapPrev * o.mapX); sh.mapSize.set(n2, n2); if (sh.map) { sh.map.depthTexture?.dispose?.(); sh.map.depthTexture = null; sh.map.dispose(); sh.map = null; } r.shadowMap.needsUpdate = true; }
       if (o.sunBias) { sun.shadow.bias *= o.sunBias[0]; sun.shadow.normalBias *= o.sunBias[1]; } } } catch {}
     return ret;
@@ -134,7 +140,7 @@ const PROBE = (seconds) => new Promise((resolve) => {
     scene.onBeforeRender = ob; scene.onAfterRender = oa;
     if (rsm && LP.r0) rsm.render = LP.r0; LP.armed = false;
     out.lights = LP.list.map((r) => ({ k: r.k, nm: r.nm, type: r.l.type, cast: !!r.l.castShadow, mats: r.mats.size })); out.inv0 = LP.inv; out.invEnd = inventory(); out.stacks = LP.stacks.slice(0, 60); out.poses = LP.poses ?? []; if (LP.gray) (LP.snaps ||= {})[`end${LP.pose ?? 0}`] = Array.from(LP.gray, (x) => Math.round(x)); out.snaps = LP.snaps ?? {};
-    out.hi = LP.hi ?? []; out.hookEnd = { hookR: LP.hookR, fhSkip: LP.fhSkip, rcam: LP.rcam, everR: LP.everR ?? null }; try { LP.unwrapHooks?.(); } catch {} if (LP.rWrap) { W.renderer.render = LP.rWrap; LP.rWrap = null; } out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
+    out.hi = LP.hi ?? []; if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; } out.cyc = LP.cycAll ?? null; out.hookEnd = { hookR: LP.hookR, fhSkip: LP.fhSkip, rcam: LP.rcam, everR: LP.everR ?? null }; try { LP.unwrapHooks?.(); } catch {} if (LP.rWrap) { W.renderer.render = LP.rWrap; LP.rWrap = null; } out.csTog = Object.entries(LP.csTog).sort((x, y) => y[1] - x[1]).slice(0, 25); out.whyEnd = st ? { ...st.why } : null; out.perf = cfg ? { on: cfg.on, sticky: cfg.sticky } : null; out.gpu = !!W.renderer?.isWebGPURenderer;
     out.bypassEnd = st ? (st.bypass ? { ...st.bypass } : 'absent (not the CM-1375 build)') : null;
     out.statsEnd = st ? { frames: st.frames, full: st.full, part: st.part, skipped: st.skipped, err: st.err ? String(st.err).slice(0, 200) : null, lastBypass: st.lastBypass, debug: cfg?.debug } : null;
     try { const pm = window.__perf?.mods || {}, w = pm.wgpu?.stats; out.env = { dpr: devicePixelRatio, pr: W.renderer?.getPixelRatio?.(), css: [innerWidth, innerHeight], buf: [W.renderer?.domElement?.width, W.renderer?.domElement?.height], wgpu: w ? { state: w.state, reason: w.reason, objects: w.objects, meshes: w.meshes, lit: w.lit ? { frames: w.lit.frames, why: w.lit.why, fallback: w.lit.fallback } : null } : 'absent', nodeIdle: window.__nodeIdle ? { sleeps: window.__nodeIdle.sleeps, why: window.__nodeIdle.whyCount } : null, lod: pm.lod?.stats ? { transitions: pm.lod.stats.transitions } : null, shadowMapType: W.renderer?.shadowMap?.type }; } catch (e) { out.env = { err: String(e).slice(0, 120) }; }
@@ -193,13 +199,19 @@ const POSE = (n) => {
     LP.room = room ? { nW: room.nW, walls: room.walls, box: room.box, len: +len.toFixed(1), fy: +fy0.toFixed(2) } : { err: LP.roomErr ?? 'none' };
     const lat = { x: ax.z, z: -ax.x }, at = (u, w, y) => new THREE_V(mid.x + ax.x * u + lat.x * w, fy0 + y, mid.z + ax.z * u + lat.z * w);
     const setCam = (P0, T0) => { W.camera.position.copy(P0); W.controls.target.copy(T0); W.controls.update?.(); W.camera.lookAt(T0); W.camera.updateMatrixWorld(); window.__nodeIdle?.wake?.(); };
-    LP.ovr = n === 4 ? { freeze: {} } : n === 5 ? { full: 1 } : n === 6 ? { sunBias: [3, 2] } : n === 7 ? { mapX: 2 } : n === 8 ? { ptBias: [-0.004, 0.05] } : n === 9 ? { noOther: 1 } : null;
-    const hiN = { 1: 2, 2: 2, 3: 6, 4: 2, 7: 2, 9: 2, 10: 2 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
+    if (LP.cyc) { (LP.cycAll ||= {})[LP.cyc.n] = { d: LP.cyc.d, miss: LP.cyc.miss }; LP.cyc = null; }
+    if (LP.sunI0 != null) { sun.intensity = LP.sunI0; LP.sunI0 = null; }
+    // round 7: 1 = still (baseline), 2 = as is, 3 = sun window frozen, 4 = maps redrawn every frame, 5 = sun bias x3 / normalBias x2,
+    // 6 = sun map edge x2, 7 = sun off (are the lit patches the sun / moon?), 8 = lamp bias, 9 = frameHooks that render skipped, 10 = as is again
+    LP.ovr = n === 3 ? { freeze: {} } : n === 4 ? { full: 1 } : n === 5 ? { sunBias: [3, 2] } : n === 6 ? { mapX: 2 } : n === 7 ? { sunOff: 1 } : n === 8 ? { ptBias: [-0.004, 0.05] } : n === 9 ? { noOther: 1 } : null;
+    const hiN = { 1: 2, 2: 4, 3: 2, 6: 2, 7: 2, 10: 2 }[n] || 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
     let put3;
-    if (n <= 2) { const sd = n === 1 ? 1 : -1, T0 = at(len * 0.2, 0, 1);
-      put3 = (k1, k2) => { const P0 = at(len * 0.2 + 6 + 2 * k2, sd * (9 + 2 * k1), 4); setCam(P0, T0); LP.roi = [0.25, 0.3, 0.85, 1]; }; }
-    else { put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; }; }
-    put3(0, 0); run(10000, (k) => put3(Math.sin(2 * Math.PI * 2 * k), Math.sin(2 * Math.PI * 2 * k + 1)));
+    put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; };
+    put3(0, 0);
+    setTimeout(() => { const N = 90, CY = 4; LP.cyc = { on: true, n, N, idx: 0, g: [], cp: [], d: [], miss: 0 }; let f = 0;
+      const step = () => { const k = (f % N) / N; if (n === 1) put3(0, 0); else put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
+        if (f < N * CY) LP.anim = requestAnimationFrame(step); else { LP.anim = 0; setTimeout(() => { if (LP.cyc) LP.cyc.on = false; }, 100); } };
+      LP.anim = requestAnimationFrame(step); }, 2500);
     LP.prevSnap = snap;
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
@@ -430,6 +442,8 @@ try {
     if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }
+  try { const Pc = await ed.evaluate(() => { const L = window.__lp; const A = { ...(L.cycAll || {}) }; if (L.cyc) A[L.cyc.n] = { d: L.cyc.d, miss: L.cyc.miss }; return A; }); const md = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; }, p9 = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length * 0.9)] : null; };
+    result.cycSum = Object.fromEntries(Object.entries(Pc).map(([k, v]) => [k, { n: v.d.length, miss: v.miss, mean: md(v.d.map((x) => x[2])), p90: p9(v.d.map((x) => x[2])), n8: md(v.d.map((x) => x[3])), n8p90: p9(v.d.map((x) => x[3])) }])); log('CYC', JSON.stringify(result.cycSum)); } catch (e) { log('CYC err', String(e).slice(0, 100)); }
   result.pb1 = await page.evaluate(() => window.__pbMsgs || null).catch(() => null); log('PB1', JSON.stringify(result.pb1).slice(-1500));
   result.diag1 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG1', JSON.stringify(result.diag1).slice(0, 1500));
   const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
