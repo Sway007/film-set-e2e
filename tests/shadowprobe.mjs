@@ -215,15 +215,19 @@ const POSE = (n) => {
       if (o.userData?.ground) und.push(o); });
     LP.floorInfo = fl ? { q: fl.q, kind: fl.kind, mat: fl.mat, pos: fl.pos, par: fl.par } : null; LP.nGround = und.length;
     const gu = [];
-    if (n === 2) for (const o of und) { const v0 = o.visible; o.visible = false; gu.push(() => { o.visible = v0; }); }
-    if (n === 3 && fl) { const o = fl.o; o.position.y += 0.01; o.updateMatrixWorld(true); gu.push(() => { o.position.y -= 0.01; o.updateMatrixWorld(true); }); }
-    if (n === 4) for (const o of und) for (const m of [].concat(o.material)) { if (!m) continue; const s0 = [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits]; m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 4; gu.push(() => { [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits] = s0; }); }
+    // round 12 = Mac before / after for the fix (cinemap_3D_world ground/view.js: terrain chunk materials polygonOffset 1 / 4), applied here at
+    // run time to the same materials (terrain chunks only): 1 = inside as is, 2 = inside with the fix, 3 = outside as is, 4 = outside with the fix
+    const FIX = n === 2 || n === 4; let nFix = 0;
+    if (FIX) for (const o of und) { if (!/^\u5730\u9762\u5757 /.test(o.name || '')) continue; for (const m of [].concat(o.material)) { if (!m) continue; nFix++; const s0 = [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits]; m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 4; gu.push(() => { [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits] = s0; }); } }
+    LP.nFix = nFix;
+    if (false) for (const o of und) for (const m of [].concat(o.material)) { if (!m) continue; const s0 = [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits]; m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 4; gu.push(() => { [m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits] = s0; }); }
     LP.gUndo = gu; LP.ovr = null;
     setTimeout(() => { LP.hiReq = 1; }, 1800); setTimeout(() => { LP.hiReq = 2; }, 3700);
     let casters = null; LP.ambGet = (() => { try { const g = W.ambience?.get?.() || {}; return { ao: g.ao, aoMode: g.aoMode, wallAO: g.wallAO, contact: g.contact, shadow: g.shadow, shadowRate: g.shadowRate, night: g.night }; } catch (e) { return String(e).slice(0, 60); } })();
     const hiN = 0; if (hiN) setTimeout(() => { LP.hiReq = hiN; }, 3300);
     let put3;
-    put3 = (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; };
+    put3 = n <= 2 ? (k1, k2) => { const P0 = at(len / 2 - 1.5 + 0.4 * k2, 0, 1.6), T0 = at(len / 2 - 1.5 - 12, 12 * Math.tan(0.105 * k1), 0.6); setCam(P0, T0); LP.roi = [0.3, 0.6, 0.75, 1]; }
+      : (k1, k2) => { const P0 = at(len / 2 + 5 + 0.4 * k2, 4 + 0.8 * k1, 3), T0 = at(len / 2 - 3, 0, 0.8); setCam(P0, T0); LP.roi = [0.2, 0.3, 0.85, 1]; };
     put3(0, 0);
     setTimeout(() => { const N = 90, CY = 4; LP.cyc = { on: true, n, N, idx: 0, g: [], cp: [], d: [], miss: 0 }; let f = 0;
       const step = () => { const k = (f % N) / N; put3(Math.sin(2 * Math.PI * k), Math.sin(2 * Math.PI * k + 1)); LP.cyc.idx = f; f++;
@@ -233,7 +237,7 @@ const POSE = (n) => {
   }
   if (n === 4 && false) { const t0 = performance.now(), c0 = W.camera.position.clone(), g0 = W.controls.target.clone(); const iv = setInterval(() => { const k = Math.min(1, (performance.now() - t0) / 8000); W.camera.position.set(c0.x - 1.5 * k, c0.y, c0.z); W.controls.target.set(g0.x - 1.5 * k, g0.y, g0.z); W.controls.update?.(); window.__nodeIdle?.wake?.(); if (k >= 1) clearInterval(iv); }, 16); }
   if (LP.gray) (LP.snaps ||= {})[`end${n - 1}`] = Array.from(LP.gray, (x) => Math.round(x));
-  LP.pose = n; const r = { n, floor: LP.floorInfo ?? null, nGround: LP.nGround ?? null, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
+  LP.pose = n; const r = { n, nFix: LP.nFix ?? null, floorInfo: LP.floorInfo ?? null, nGround: LP.nGround ?? null, amb: LP.ambGet ?? null, aoSt: (() => { try { return W.ambience?.light?.stats?.()?.ao ?? W.ambience?.stats?.()?.ao ?? null; } catch { return null; } })(), prev: LP.prevSnap ?? null, room: LP.room ?? null, roi: LP.roi ? LP.roi.map((x) => +x.toFixed(3)) : null, k: c.k, nm: c.nm, light: [p.x, p.y, p.z].map((x) => +x.toFixed(2)), floor: +(+fy).toFixed(2), cam: [W.camera.position.x, W.camera.position.y, W.camera.position.z].map((x) => +x.toFixed(2)) };
   (LP.poses ||= []).push(r); return r;
 };
 
