@@ -302,6 +302,8 @@ try {
     await page.bringToFront(); phase = 1;
     log('preview swap ready', JSON.stringify({ host: CMP, pass: swap.pass, htmlRefs: swap.htmlRefs }));
   }
+  // round 5: what the viewer tells the canvas about playback (type, camera count, length, view); nothing else of the message is kept
+  await page.addInitScript(() => { window.__pbMsgs = []; window.addEventListener('message', (e) => { try { const d = e.data; const t = d?.type ?? d?.msg?.type; if (typeof t === 'string' && /playback|ready|scene|error/i.test(t) && window.__pbMsgs.length < 60) window.__pbMsgs.push({ at: Math.round(performance.now()), t, cams: d?.payload?.cams?.length ?? null, dur: d?.payload?.duration ?? null, view: d?.payload?.view ?? null, segs: d?.payload?.segments?.length ?? null }); } catch {} }, true); });
   await page.goto(`https://${APP}/p/${cfg.canvas}?t=c`, { waitUntil: 'domcontentloaded', timeout: 120000 }); await sleep(20000); await dismiss(page);
   result.canvasOpened = /\/p\//.test(page.url());
   // CM-1375 round 4: Sway's recording is of a set that has a camera (the playback row says "1 camera"); the configured node opens one
@@ -369,8 +371,13 @@ try {
     try { const kinds = {}; for (const o of W.objects) { const k = o.kind?.id ?? '?'; kinds[k] = (kinds[k] || 0) + 1; } r.kinds = kinds; } catch {}
     try { let ce = 0, ceV = 0, roof = 0, roofV = 0; W.scene.traverse((o) => { const u = o.userData || {}; if (u.indoorCeiling) { ce++; if (o.visible) ceV++; } if (/roof|ceil|天花|屋顶/i.test(o.name || '')) { roof++; if (o.visible) roofV++; } }); r.ceil = [ce, ceV, roof, roofV]; } catch {}
     try { const mc = window.__mc ?? window.__multicam; r.mc = mc ? { cams: mc.scene?.cams?.length ?? null } : null; } catch {}
+    try { const q = new URLSearchParams(location.search); r.query = [...q.keys()].map((k) => (/^(playback|embed|lite|view|ui|node_contract|auth|theme)$/.test(k) ? `${k}=${q.get(k)}` : k)); r.path = location.pathname.replace(/[0-9a-f-]{36}/g, ':id'); } catch {}
+    try { const S = window.__shoot; r.shootOn = S ? { on: !!S.on, view: S.currentView ?? null, aspect: S.aspect ?? null, hasNodePlay: typeof S.nodePlay === 'function' } : null; r.nodePlay = !!window.__nodePlay; r.nodeLite = !!window.__nodeLite; } catch {}
+    try { const mon = window.__mcMonitor; r.mon = mon ? Object.keys(mon).slice(0, 20) : null; } catch {}
+    try { const D = window.__director; r.director = D ? { keys: Object.keys(D).slice(0, 25), T: D.shoot?.T ?? null, cuts: D.shoot?.cuts?.length ?? null } : null; } catch {}
     r.globals = Object.keys(window).filter((k) => /^__(mc|multi|shoot|director|interior|stage|block|crowd|film)/i.test(k));
     return r; };
+  result.pb0 = await page.evaluate(() => window.__pbMsgs || null).catch(() => null); log('PB0', JSON.stringify(result.pb0).slice(0, 1500));
   result.diag0 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG0', JSON.stringify(result.diag0).slice(0, 1500));
   const probe = ed.evaluate(PROBE, PROBE_S).catch((e) => ({ err: `probe: ${String(e?.message || e).slice(0, 160)}`, frames: [], wall0: Date.now() })); // the frame can go away (popup gives up): keep the run's data
   // still at first, then like a person looking around: zoom in / turn, let go, watch (the flicker may come when the view settles)
@@ -396,6 +403,7 @@ try {
     if (poseN > 0) await ed.evaluate(() => { window.__nodeIdle?.wake?.(); }).catch(() => {}); // keep drawing with the camera still (Sway's Mac never sleeps: AO never reports settled)
     await sleep(300);
   }
+  result.pb1 = await page.evaluate(() => window.__pbMsgs || null).catch(() => null); log('PB1', JSON.stringify(result.pb1).slice(-1500));
   result.diag1 = await ed.evaluate(DIAG).catch((e) => ({ err: String(e).slice(0, 100) })); log('DIAG1', JSON.stringify(result.diag1).slice(0, 1500));
   const P = await probe; P.acts = acts.map((a) => ({ ...a, t: a.t - P.wall0 }));
   for (const [i, h] of (P.hi || []).entries()) { try { fs.writeFileSync(path.join(OUT, `hi${String(i).padStart(2, '0')}_pose${h.pose}.jpg`), Buffer.from(h.url.split(',')[1], 'base64')); h.url = null; } catch {} }
