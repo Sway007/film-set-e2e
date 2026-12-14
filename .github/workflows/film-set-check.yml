@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test:
-        description: cover | popup | build | agent | demo | buildclip | selfcheck | walk | windup | cloudsim | webrtc | flicker | vercel-login
+        description: cover | popup | build | agent | demo | buildclip | selfcheck | walk | windup | cloudsim | webrtc | flicker | vercel-login | cm-gate
         required: true
         default: popup
       browser:
@@ -71,6 +71,18 @@ on:
         description: chromium only, a browser installed on the Mac instead of Playwright's Chromium (chrome = Google Chrome, which plays H.264)
         required: false
         default: ''
+      cm_host:
+        description: cm-gate test, CineMap preview host (default pr-2312.cinemap.space)
+        required: false
+        default: ''
+      cm_project:
+        description: cm-gate test, CineMap project id to reuse (masked; empty = make a new blank world)
+        required: false
+        default: ''
+      rounds:
+        description: cm-gate test, off/on pairs (default 3)
+        required: false
+        default: '3'
       sentence:
         description: build test, the sentence for the new set; agent test, what to say to the agent
         required: false
@@ -89,7 +101,7 @@ jobs:
       # The repo is public: mask the preview share token and the canvas id before any step shows them. Read from the event
       # file, so the values never appear in a script line either.
       - name: Mask inputs
-        run: node -e "const i=require(process.env.GITHUB_EVENT_PATH).inputs||{};for(const k of ['vercel_share','canvas_id','video_key','cm_share'])if(i[k])console.log('::add-mask::'+i[k])"
+        run: node -e "const i=require(process.env.GITHUB_EVENT_PATH).inputs||{};for(const k of ['vercel_share','canvas_id','video_key','cm_share','cm_project'])if(i[k])console.log('::add-mask::'+i[k])"
       - run: npm install --no-audit --no-fund
       - run: npx playwright install ${{ inputs.browser }}
       - name: Run
@@ -110,6 +122,13 @@ jobs:
           BFF_ENV: ${{ inputs.bff_env }}
           BG_TEST: ${{ inputs.bg_test }}
           CM_SHARE: ${{ inputs.cm_share }}
+          CM_HOST: ${{ inputs.cm_host || 'pr-2312.cinemap.space' }}
+          CM_PROJECT: ${{ inputs.cm_project }}
+          ROUNDS: ${{ inputs.rounds }}
+          ON_FIRST: ${{ inputs.mode == 'on-first' && '1' || '' }}
+          # cm-gate：CineMap Preview 的测试账号（只在 Preview 库里有；TapNow 账号在 Preview 库里登不上，run 46804278362 回 400）
+          CM_USER: ${{ secrets.CINEMAP_PREVIEW_USER }}
+          CM_PASS: ${{ secrets.CINEMAP_PREVIEW_PASS }}
           T_USER: ${{ secrets.TAPNOW_USER }}
           T_PASS: ${{ secrets.TAPNOW_PASS }}
           # Screenshots and the screen recording stay on this Mac, in ~/.film-set-e2e/results/run-<n>-<test>-<browser>
